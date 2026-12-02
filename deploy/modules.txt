@@ -9,11 +9,11 @@
 # when it changes, to the marketplace's current release for the core. A module added or removed in the admin interface is added or
 # removed here too.
 auto-follow 1.1.0
-banner 1.3.1
+banner 1.3.2
 birthday 1.2.1
-breakingnews 1.1.2
+breakingnews 1.1.3
 calendar 1.9.9
-cfiles 0.19.3
+cfiles 0.19.4
 custom_pages 1.13.8
 dark-mode 2.3.0
 external_calendar 1.7.1
@@ -33,7 +33,7 @@ online-users 1.1.2
 euro-office 1.0.2
 polls 1.5.2
 questions 1.1.6
-rest 0.12.8
+rest 0.12.9
 sharebetween 1.2.1
 tasks 1.10.4
 wiki 2.6.5
