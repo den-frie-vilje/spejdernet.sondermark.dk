@@ -33,7 +33,7 @@ online-users 1.1.2
 euro-office 1.0.2
 polls 1.5.2
 questions 1.1.6
-rest 0.12.9
+rest 0.12.10
 sharebetween 1.2.1
 tasks 1.10.4
 wiki 2.6.5
