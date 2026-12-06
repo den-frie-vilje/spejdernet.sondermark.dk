@@ -89,7 +89,8 @@ jobs:
           NUMBER=$(gh pr list --base main --head staging --state open --json number --jq '.[0].number')
           if [ -n "$NUMBER" ]; then
             gh pr edit "$NUMBER" --title "$TITLE" --body-file release.md
-            [ -f body.md ] && gh pr comment "$NUMBER" --body "Refreshed by today's update check: HumHub $VERSION; the table in the description is from this run."
+            # An if, not "&&": as the last command of the branch, a failed test would fail the step on a day with nothing new.
+            if [ -f body.md ]; then gh pr comment "$NUMBER" --body "Refreshed by today's update check: HumHub $VERSION; the table in the description is from this run."; fi
           else
             gh pr create --base main --head staging --title "$TITLE" --body-file release.md --reviewer olekristensen
           fi
