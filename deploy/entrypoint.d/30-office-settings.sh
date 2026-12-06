@@ -2,7 +2,7 @@
 # Points the euro-office module at the document server on every start: the
 # address from the compose file (OFFICE_URL) and the JWT secret from the file
 # the document server's own stack reads
-# (den-frie-vilje/onlyoffice.denfrievilje.dk, deploy/secrets.env.example), so
+# (den-frie-vilje/office.denfrievilje.dk, deploy/secrets.env.example), so
 # the secret is kept in one place on the NAS. Written to the
 # setting table, where the module reads them; HumHub's pinned settings cannot
 # be used, since PHP-FPM clears the container's environment and a pin named

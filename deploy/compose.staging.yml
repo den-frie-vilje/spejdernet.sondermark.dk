@@ -58,7 +58,7 @@ services:
       TZ: Europe/Copenhagen
       # The document server, one for both environments; see
       # deploy/entrypoint.d/30-office-settings.sh.
-      OFFICE_URL: https://onlyoffice.denfrievilje.dk
+      OFFICE_URL: https://office.denfrievilje.dk
     volumes:
       - "${DATA_DIR}/humhub/uploads:/var/www/localhost/htdocs/uploads"
       - "${DATA_DIR}/humhub/assets:/var/www/localhost/htdocs/assets"
