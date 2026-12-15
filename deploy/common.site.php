@@ -8,6 +8,12 @@
  */
 return [
     'modules' => [
+        // site-setup-advisor is this repository's own module (deploy/site-setup-advisor). The
+        // marketplace must never install or update a module of that id, should
+        // one be published there (marketplace/components/OnlineModuleManager.php).
+        'marketplace' => [
+            'moduleBlacklist' => ['site-setup-advisor'],
+        ],
         'user' => [
             // Members are known by their scout name; show it first, with the
             // civil name in brackets, and fall back to the civil name.

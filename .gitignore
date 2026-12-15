@@ -1,3 +1,5 @@
 *.env
 !deploy/nas-sites/*.env
 !deploy/humhub.*.env
+# Module and core sources fetched for reading, and local probe output.
+.cache/
