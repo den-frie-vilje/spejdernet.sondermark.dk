@@ -10,5 +10,7 @@ return [
     'namespace' => 'denfrievilje\modules\sitesetup',
     'urlManagerRules' => [
         ['pattern' => 'api/v1/site-setup', 'route' => 'site-setup/setup/index', 'verb' => ['GET', 'HEAD']],
+        ['pattern' => 'api/v1/site-setup/space/<id:\d+>', 'route' => 'site-setup/setup/space', 'verb' => ['GET', 'HEAD']],
+        ['pattern' => 'api/v1/site-setup/group/<id:\d+>', 'route' => 'site-setup/setup/group', 'verb' => ['GET', 'HEAD']],
     ],
 ];

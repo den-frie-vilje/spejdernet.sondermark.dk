@@ -3,8 +3,12 @@
 namespace denfrievilje\modules\sitesetup\controllers;
 
 use humhub\libs\BasePermission;
+use humhub\modules\content\components\ContentContainerModule;
+use humhub\modules\content\components\ContentContainerModuleManager;
+use humhub\modules\content\models\Content;
 use humhub\modules\space\models\Space;
 use humhub\modules\user\components\PermissionManager;
+use humhub\modules\user\models\Group;
 use Yii;
 use yii\db\Query;
 use yii\helpers\Url;
@@ -12,38 +16,76 @@ use yii\web\Controller;
 use yii\web\Response;
 
 /**
- * GET /api/v1/site-setup: how the site is set up, as one JSON document.
+ * How the site is set up, for an assistant that helps the people who
+ * administer it to understand why a space behaves as it does and what to
+ * change: who sees it, what each role may do there and why, which modules
+ * run there and why, and the page on which each thing is changed.
  *
- * The answer is built from named columns only, so nothing reaches it that is
- * not written here. It holds configuration: modules, spaces, groups,
- * permissions, profile fields, custom pages and settings, with head counts
- * and the members in summary (how many, by status, language, year and recent
- * sign-in). It holds no content, no member and no member id, and no free text beyond
- * the names administrators gave spaces, groups, pages and profile fields.
+ *   GET /api/v1/site-setup              the site, and every space and group in brief
+ *   GET /api/v1/site-setup/space/<id>   one space in full
+ *   GET /api/v1/site-setup/group/<id>   one group in full
+ *
+ * Every state is the answer of HumHub's own code (the permission manager,
+ * the space's module manager, the space's advanced settings), read and never
+ * written, so it is the state the site acts on. Beside it stands where the
+ * state comes from, which the same code reads from the tables named here.
+ *
+ * The answers hold configuration. They hold no content, no member and no
+ * member id, and no free text beyond the names administrators gave spaces,
+ * groups, pages and profile fields; members are counted.
  *
  * The caller is not a HumHub user. It presents the token whose SHA-256 the
  * module's tokenHash setting holds (deploy/entrypoint.d/40-site-setup.sh
- * writes it from SITE_SETUP_TOKEN), so the token opens this document and
+ * writes it from SITE_SETUP_TOKEN), so the token opens these addresses and
  * nothing else on the site. Without a stored hash every request is refused.
  */
 class SetupController extends Controller
 {
     public $enableCsrfValidation = false;
 
-    private const VISIBILITY = [0 => 'private', 1 => 'registered users', 2 => 'public'];
-    private const JOIN_POLICY = [0 => 'invitation only', 1 => 'invitation and application', 2 => 'free'];
+    private const VISIBILITY = [
+        0 => 'private: only members see the space',
+        1 => 'registered users: every signed-in person sees the space',
+        2 => 'public: visitors who are not signed in see the space too',
+    ];
+    private const JOIN_POLICY = [
+        0 => 'invitation only',
+        1 => 'invitation, or an application an administrator of the space approves',
+        2 => 'free: every signed-in person can join',
+    ];
     private const SPACE_STATUS = [0 => 'disabled', 1 => 'enabled', 2 => 'archived'];
     private const USER_STATUS = [0 => 'deactivated', 1 => 'enabled', 2 => 'awaiting approval', 3 => 'soft deleted'];
     private const MEMBERSHIP_STATUS = [1 => 'invited', 2 => 'applicants', 3 => 'members'];
-    private const MODULE_STATE = [0 => 'disabled', 1 => 'enabled', 2 => 'always enabled', 3 => 'not available'];
-    private const PERMISSION_STATE = ['0' => 'deny', '1' => 'allow'];
+    private const MODULE_DEFAULT = [
+        0 => 'off until an administrator of the space turns it on',
+        1 => 'on in a new space; an administrator of the space can turn it off',
+        2 => 'on in every space; it cannot be turned off in a space',
+        3 => 'not offered to spaces',
+    ];
 
     // A setting's value is answered when it is a whole number of at most six
-    // digits, a boolean or empty, which covers switches, limits and ids. A text value is answered
-    // only for the names listed here; every other setting is named with
-    // whether it is set, since a text value can be a key, an address or prose.
+    // digits, a boolean or empty, which covers switches, limits and ids. A
+    // text value is answered only for the names listed here; every other
+    // setting is named with whether it is set, since a text value can be a
+    // key, an address or prose.
     private const TEXT_SETTINGS = ['base' => ['name', 'baseUrl', 'defaultLanguage', 'defaultTimeZone']];
     private const NEVER_A_VALUE = '/secret|passw|key|token|salt|hash|dsn|licen[cs]e|credential/i';
+
+    private const HOW_TO_READ = 'Whether a person can see or do a thing in a space is decided in this order. '
+        . '1. access: the visibility of the space decides who sees it at all, the join policy who becomes a member. '
+        . '2. The role the person acts in: a member is owner, admin, moderator or member; a signed-in person who is '
+        . 'not a member acts as user, and a visitor as guest where guests are let in. Following a space is not '
+        . 'membership: a follower gets the public content on the dashboard and no access to the private. A person '
+        . 'who is invited or has applied is no member until the invitation is accepted or the application approved. '
+        . '3. content: a piece of content is private (members only) or public (everyone who sees the space); the '
+        . 'space sets what new content starts as. '
+        . '4. modules: a function exists in the space only when its module is on there. '
+        . '5. permissions: for each role, allow or deny, with "because" saying where the state comes from. A state '
+        . 'set in the space wins over the default for every space, which wins over the module\'s built-in default. '
+        . 'A member of an administrative group passes every check everywhere, and the author of a piece of content '
+        . 'may edit and delete it whatever the role. where_to_change names the page on which each thing is changed: '
+        . 'a space\'s pages are open to its owner and administrators, the administration pages to system '
+        . 'administrators. shown_as, title and description are the words the site\'s own pages use.';
 
     public function beforeAction($action)
     {
@@ -54,10 +96,7 @@ class SetupController extends Controller
             || !hash_equals($hash, hash('sha256', $match[1]))) {
             // Answered here, not thrown: HumHub's error page sends a guest
             // who is refused to the sign-in form (controllers/ErrorController.php).
-            Yii::$app->response->statusCode = 403;
-            Yii::$app->response->data = ['code' => 403, 'message' => 'The site setup needs its token.'];
-
-            return false;
+            return $this->refuse(403, 'The site setup needs its token.');
         }
 
         return parent::beforeAction($action);
@@ -65,133 +104,41 @@ class SetupController extends Controller
 
     public function actionIndex()
     {
-        $spaces = (new Query())
-            ->select(['id', 'contentcontainer_id', 'name', 'visibility', 'join_policy', 'status',
-                'default_content_visibility', 'auto_add_new_members', 'sort_order'])
-            ->from('space')->orderBy('id')->all();
-        $spaceOf = array_column($spaces, 'id', 'contentcontainer_id');
-        $containers = array_keys($spaceOf);
-
-        $members = [];
-        foreach ((new Query())->select(['space_id', 'group_id', 'status', 'n' => 'COUNT(*)'])
-            ->from('space_membership')->groupBy(['space_id', 'group_id', 'status'])->all() as $row) {
-            $status = self::label(self::MEMBERSHIP_STATUS, $row['status']);
-            // Among members the count is per role: admin, moderator, member.
-            $key = $status === 'members' ? (string) $row['group_id'] : $status;
-            $members[$row['space_id']][$key] = (int) $row['n'] + ($members[$row['space_id']][$key] ?? 0);
-        }
-
-        $spaceModules = [];
-        foreach ((new Query())->select(['contentcontainer_id', 'module_id', 'module_state'])
-            ->from('contentcontainer_module')->where(['contentcontainer_id' => $containers])->all() as $row) {
-            $spaceModules[$spaceOf[$row['contentcontainer_id']]][$row['module_id']]
-                = self::label(self::MODULE_STATE, $row['module_state']);
-        }
-
-        $spacePermissions = [];
-        foreach ((new Query())->select(['contentcontainer_id', 'group_id', 'module_id', 'class', 'state'])
-            ->from('contentcontainer_permission')->where(['contentcontainer_id' => $containers])->all() as $row) {
-            $spacePermissions[$spaceOf[$row['contentcontainer_id']]][] = self::permission($row, 'role');
-        }
-
-        $spaceSettings = [];
-        foreach ((new Query())->select(['contentcontainer_id', 'module_id', 'name', 'value'])
-            ->from('contentcontainer_setting')->where(['contentcontainer_id' => $containers])->all() as $row) {
-            $spaceSettings[$spaceOf[$row['contentcontainer_id']]][] = self::setting($row);
-        }
-
-        // What each role may do in each space, as HumHub's own permission
-        // manager answers it (stored state, then the space default, then the
-        // permission's default: content/components/ContentContainerPermissionManager.php),
-        // so the answer is the one the site acts on.
-        $roles = array_keys(Space::getUserGroups());
-        $spaceCatalogue = [];
-        $spaceEffective = [];
-        $spacePages = [];
-        foreach (Space::find()->all() as $model) {
-            // The pages of the space's own settings menu
-            // (space/modules/manage/controllers), open to its owner and administrators.
-            $spacePages[$model->id] = [
-                'name_and_description' => $model->createUrl('/space/manage/default/index', [], true),
-                'advanced' => $model->createUrl('/space/manage/default/advanced', [], true),
-                'visibility_and_join_policy' => $model->createUrl('/space/manage/security/index', [], true),
-                'permissions' => $model->createUrl('/space/manage/security/permissions', [], true),
-                'modules' => $model->createUrl('/space/manage/module/index', [], true),
-                'members_and_roles' => $model->createUrl('/space/manage/member/index', [], true),
-            ];
-            $manager = $model->getPermissionManager();
-            foreach ($manager->getPermissions() as $permission) {
-                $key = self::catalogue($spaceCatalogue, $permission);
-                foreach ($roles as $role) {
-                    $spaceEffective[$model->id][$role][$key] = self::state($manager, $role, $permission);
-                }
-            }
-        }
-
-        foreach ($spaces as &$space) {
-            $id = $space['id'];
-            $space = [
-                'id' => (int) $id,
-                'name' => $space['name'],
-                'visibility' => self::label(self::VISIBILITY, $space['visibility']),
-                'join_policy' => self::label(self::JOIN_POLICY, $space['join_policy']),
-                'status' => self::label(self::SPACE_STATUS, $space['status']),
-                'default_content_visibility' => self::number($space['default_content_visibility']),
-                'auto_add_new_members' => (bool) $space['auto_add_new_members'],
-                'sort_order' => self::number($space['sort_order']),
-                'where_to_change' => $spacePages[$id] ?? [],
-                'head_counts' => $members[$id] ?? [],
-                'modules' => $spaceModules[$id] ?? [],
-                'permissions_set_in_this_space' => $spacePermissions[$id] ?? [],
-                'effective_permissions' => $spaceEffective[$id] ?? [],
-                'settings' => $spaceSettings[$id] ?? [],
+        $memberCounts = array_column(
+            (new Query())->select(['space_id', 'n' => 'COUNT(*)'])->from('space_membership')
+                ->where(['status' => 3])->groupBy('space_id')->all(),
+            'n',
+            'space_id',
+        );
+        $spaces = [];
+        foreach ((new Query())->select(['id', 'name', 'visibility', 'join_policy', 'status'])
+            ->from('space')->orderBy('name')->all() as $row) {
+            $spaces[] = [
+                'id' => (int) $row['id'],
+                'name' => $row['name'],
+                'visibility' => self::choice(Space::visibilityOptions(), self::VISIBILITY, $row['visibility']),
+                'join_policy' => self::choice(Space::joinPolicyOptions(), self::JOIN_POLICY, $row['join_policy']),
+                'status' => self::label(self::SPACE_STATUS, $row['status']),
+                'members' => (int) ($memberCounts[$row['id']] ?? 0),
+                'in_full' => Url::to(['/site-setup/setup/space', 'id' => $row['id']], true),
             ];
         }
-        unset($space);
 
-        $groupUsers = [];
-        foreach ((new Query())->select(['group_id', 'is_group_manager', 'n' => 'COUNT(*)'])
-            ->from('group_user')->groupBy(['group_id', 'is_group_manager'])->all() as $row) {
-            $groupUsers[$row['group_id']][$row['is_group_manager'] ? 'managers' : 'members'] = (int) $row['n'];
-        }
-        $groupSpaces = [];
-        foreach ((new Query())->select(['group_id', 'space_id'])->from('group_space')->all() as $row) {
-            $groupSpaces[$row['group_id']][] = (int) $row['space_id'];
-        }
-        $groupPermissions = [];
-        foreach ((new Query())->select(['group_id', 'module_id', 'class', 'state'])
-            ->from('group_permission')->all() as $row) {
-            $groupPermissions[$row['group_id']][] = self::permission($row, null);
-        }
-        $groupManager = new PermissionManager();
-        $groupCatalogue = [];
+        $groupCounts = array_column(
+            (new Query())->select(['group_id', 'n' => 'COUNT(*)'])->from('group_user')->groupBy('group_id')->all(),
+            'n',
+            'group_id',
+        );
         $groups = [];
-        foreach ((new Query())
-            ->select(['id', 'name', 'parent_group_id', 'is_admin_group', 'is_default_group', 'is_protected',
-                'show_at_registration', 'show_at_directory', 'notify_users', 'sort_order'])
-            ->from('{{group}}')->orderBy('id')->all() as $row) {
+        foreach ((new Query())->select(['id', 'name', 'is_admin_group', 'is_default_group'])
+            ->from('{{group}}')->orderBy('name')->all() as $row) {
             $groups[] = [
                 'id' => (int) $row['id'],
                 'name' => $row['name'],
-                'parent_group_id' => self::number($row['parent_group_id']),
                 'is_admin_group' => (bool) $row['is_admin_group'],
                 'is_default_group' => (bool) $row['is_default_group'],
-                'is_protected' => (bool) $row['is_protected'],
-                'show_at_registration' => (bool) $row['show_at_registration'],
-                'show_at_directory' => (bool) $row['show_at_directory'],
-                'notify_users' => (bool) $row['notify_users'],
-                'sort_order' => self::number($row['sort_order']),
-                'where_to_change' => [
-                    'name_and_flags' => Url::to(['/admin/group/edit', 'id' => $row['id']], true),
-                    'permissions' => Url::to(['/admin/group/manage-permissions', 'id' => $row['id']], true),
-                    'members' => Url::to(['/admin/group/manage-group-users', 'id' => $row['id']], true),
-                ],
-                'head_counts' => $groupUsers[$row['id']] ?? [],
-                'spaces_new_members_join' => $groupSpaces[$row['id']] ?? [],
-                'permissions_set_for_this_group' => $groupPermissions[$row['id']] ?? [],
-                'effective_permissions' => $row['is_admin_group']
-                    ? 'every permission: an administrative group passes every check'
-                    : self::groupStates($groupManager, $groupCatalogue, (int) $row['id']),
+                'members' => (int) ($groupCounts[$row['id']] ?? 0),
+                'in_full' => Url::to(['/site-setup/setup/group', 'id' => $row['id']], true),
             ];
         }
 
@@ -209,14 +156,37 @@ class SetupController extends Controller
             ->orderBy('y')->all() as $row) {
             $users['registered_per_year'][$row['y'] ?: 'unknown'] = self::summary($row['n']);
         }
-        $signedIn = (clone $enabled)->select([
+        $users['enabled_users_signed_in'] = array_map(self::summary(...), (clone $enabled)->select([
             'last_7_days' => 'COALESCE(SUM(last_login >= NOW() - INTERVAL 7 DAY), 0)',
             'last_30_days' => 'COALESCE(SUM(last_login >= NOW() - INTERVAL 30 DAY), 0)',
             'last_90_days' => 'COALESCE(SUM(last_login >= NOW() - INTERVAL 90 DAY), 0)',
             'last_365_days' => 'COALESCE(SUM(last_login >= NOW() - INTERVAL 365 DAY), 0)',
             'never' => 'COALESCE(SUM(last_login IS NULL), 0)',
-        ])->one();
-        $users['enabled_users_signed_in'] = array_map(self::summary(...), $signedIn);
+        ])->one());
+
+        // Every installed module in its own words (module.json), and what it
+        // does in a space nobody has touched.
+        $enabledModules = array_column(
+            (new Query())->select('module_id')->from('module_enabled')->all(),
+            'module_id',
+            'module_id',
+        );
+        $modules = [];
+        foreach (Yii::$app->moduleManager->getModules() as $id => $module) {
+            $configure = isset($enabledModules[$id]) ? $module->getConfigUrl() : '';
+            $inSpaces = isset($enabledModules[$id]) && $module instanceof ContentContainerModule
+                && $module->hasContentContainerType(Space::class);
+            $modules[] = [
+                'id' => $id,
+                'version' => $module->getVersion(),
+                'name' => $module->getName(),
+                'description' => $module->getDescription(),
+                'enabled' => isset($enabledModules[$id]),
+            ] + ($inSpaces ? ['in_spaces' => self::label(
+                self::MODULE_DEFAULT,
+                ContentContainerModuleManager::getDefaultState(Space::class, $id),
+            )] : []) + ($configure ? ['where_to_change' => Url::to($configure, true)] : []);
+        }
 
         $categories = array_column(
             (new Query())->select(['id', 'title'])->from('profile_field_category')->all(),
@@ -239,7 +209,6 @@ class SetupController extends Controller
                 'editable' => (bool) $row['editable'],
                 'visible' => (bool) $row['visible'],
                 'searchable' => (bool) $row['searchable'],
-                'sort_order' => self::number($row['sort_order']),
             ];
         }
 
@@ -260,33 +229,18 @@ class SetupController extends Controller
             }
         }
 
-        $spaceDefaultPermissions = [];
-        foreach ((new Query())->select(['group_id', 'module_id', 'class', 'state'])
-            ->from('contentcontainer_default_permission')->where(['contentcontainer_class' => Space::class])
-            ->all() as $row) {
-            $spaceDefaultPermissions[] = self::permission($row, 'role');
-        }
-
-        $modules = [];
-        foreach ((new Query())->select(['module_id', 'version'])->from('module_enabled')->orderBy('module_id')
-            ->all() as $row) {
-            $module = Yii::$app->moduleManager->getModule($row['module_id'], false);
-            $configure = $module ? $module->getConfigUrl() : '';
-            $modules[] = ['id' => $row['module_id'], 'version' => $row['version']]
-                + ($configure ? ['where_to_change' => Url::to($configure, true)] : []);
-        }
-
         return [
+            'how_to_read' => self::HOW_TO_READ,
             'humhub_version' => Yii::$app->version,
             // The administration pages (admin/controllers), open to system
             // administrators; a space's own pages are listed with the space.
             'where_to_change' => [
-                'modules' => Url::to(['/admin/module/list'], true),
+                'modules_and_what_they_do_in_spaces' => Url::to(['/admin/module/list'], true),
                 'groups' => Url::to(['/admin/group/index'], true),
                 'users' => Url::to(['/admin/user/index'], true),
                 'profile_fields' => Url::to(['/admin/user-profile/index'], true),
-                'space_defaults' => Url::to(['/admin/space/settings'], true),
-                'space_default_permissions' => Url::to(['/admin/space/permissions'], true),
+                'defaults_for_every_space' => Url::to(['/admin/space/settings'], true),
+                'default_permissions_for_every_space' => Url::to(['/admin/space/permissions'], true),
                 'sign_in_and_registration' => Url::to(['/admin/authentication/index'], true),
                 'settings_general' => Url::to(['/admin/setting/basic'], true),
                 'settings_appearance' => Url::to(['/admin/setting/design'], true),
@@ -294,21 +248,10 @@ class SetupController extends Controller
                 'settings_mail' => Url::to(['/admin/setting/mailing-server'], true),
                 'settings_advanced' => Url::to(['/admin/setting/advanced'], true),
             ],
-            'modules' => $modules,
-            'users' => $users,
-            'how_to_read' => 'A member acts in a space in one role: owner, admin, moderator or member. '
-                . 'A signed-in person who is not a member acts as user, and a visitor as guest where guests are let in. '
-                . 'effective_permissions is what the site decides for that role; permissions_set_in_this_space lists '
-                . 'only the states an administrator changed there. A member of an administrative group passes every '
-                . 'check everywhere, and the author of a piece of content may edit and delete it whatever the role. '
-                . 'where_to_change names the page on which each thing is changed: a space\'s pages are open to its '
-                . 'owner and administrators, the administration pages to system administrators.',
-            'space_roles' => $roles,
-            'space_permission_catalogue' => $spaceCatalogue,
-            'space_default_permissions' => $spaceDefaultPermissions,
-            'group_permission_catalogue' => $groupCatalogue,
             'spaces' => $spaces,
             'groups' => $groups,
+            'modules' => $modules,
+            'users' => $users,
             'profile_fields' => $profileFields,
             'custom_pages' => $customPages,
             'settings' => array_map(
@@ -317,6 +260,191 @@ class SetupController extends Controller
                     ->orderBy(['module_id' => SORT_ASC, 'name' => SORT_ASC])->all(),
             ),
         ];
+    }
+
+    public function actionSpace($id)
+    {
+        $space = Space::findOne(['id' => $id]);
+        if ($space === null) {
+            return $this->refuse(404, 'There is no space with that id.');
+        }
+        $container = $space->contentcontainer_id;
+
+        $headCounts = [];
+        foreach ((new Query())->select(['group_id', 'status', 'n' => 'COUNT(*)'])->from('space_membership')
+            ->where(['space_id' => $space->id])->groupBy(['group_id', 'status'])->all() as $row) {
+            $status = self::label(self::MEMBERSHIP_STATUS, $row['status']);
+            // Among members the count is per role: admin, moderator, member.
+            $key = $status === 'members' ? (string) $row['group_id'] : $status;
+            $headCounts[$key] = (int) $row['n'] + ($headCounts[$key] ?? 0);
+        }
+
+        // Which modules run here, as the space's own module manager answers
+        // (content/components/ContentContainerModuleManager.php), and whether
+        // that was chosen in this space or follows the site's default.
+        $chosenHere = array_column(
+            (new Query())->select('module_id')->from('contentcontainer_module')
+                ->where(['contentcontainer_id' => $container])->all(),
+            'module_id',
+            'module_id',
+        );
+        $moduleManager = $space->getModuleManager();
+        $modules = [];
+        foreach ($moduleManager->getAvailable() as $moduleId => $module) {
+            $on = $moduleManager->isEnabled($moduleId);
+            $default = ContentContainerModuleManager::getDefaultState(Space::class, $moduleId);
+            $modules[$moduleId] = [
+                'name' => $module->getName(),
+                'state' => $on ? 'on' : 'off',
+                'because' => $default === 2
+                    ? 'the site turns it on in every space'
+                    : (isset($chosenHere[$moduleId]) ? 'chosen in this space' : 'the site\'s default for spaces'),
+                'can_be_changed_in_this_space' => $on
+                    ? $moduleManager->canDisable($moduleId) : $moduleManager->canEnable($moduleId),
+                'site_default' => self::label(self::MODULE_DEFAULT, $default),
+            ];
+        }
+
+        // What each role may do here, as HumHub's own permission manager
+        // answers it (content/components/ContentContainerPermissionManager.php).
+        $siteDefaults = [];
+        foreach ((new Query())->select(['group_id', 'module_id', 'permission_id'])
+            ->from('contentcontainer_default_permission')->where(['contentcontainer_class' => Space::class])
+            ->all() as $row) {
+            $siteDefaults[$row['group_id']][$row['module_id']][$row['permission_id']] = true;
+        }
+        $roles = array_keys(Space::getUserGroups());
+        $manager = $space->getPermissionManager();
+        $permissions = [];
+        foreach ($manager->getPermissions() as $permission) {
+            $entry = self::describe($permission);
+            foreach ($roles as $role) {
+                $entry['roles'][$role] = [
+                    'state' => self::state($manager->getGroupState($role, $permission)),
+                    'because' => $manager->getGroupState($role, $permission, false) !== ''
+                        ? 'set in this space'
+                        : (isset($siteDefaults[$role][$permission->getModuleId()][$permission->getId()])
+                            ? 'the default for every space, set by a system administrator'
+                            : 'the module\'s built-in default'),
+                    'can_be_changed' => $permission->canChangeState($role),
+                ];
+            }
+            $permissions[self::key($permission)] = $entry;
+        }
+
+        $advanced = $space->getAdvancedSettings();
+        $settings = (new Query())->select(['module_id', 'name', 'value'])->from('contentcontainer_setting')
+            ->where(['contentcontainer_id' => $container])->orderBy(['module_id' => SORT_ASC, 'name' => SORT_ASC])
+            ->all();
+
+        return [
+            'how_to_read' => self::HOW_TO_READ,
+            'id' => (int) $space->id,
+            'name' => $space->name,
+            'status' => self::label(self::SPACE_STATUS, $space->status),
+            // The pages of the space's own settings menu
+            // (space/modules/manage/controllers), open to its owner and administrators.
+            'where_to_change' => [
+                'name_and_description' => $space->createUrl('/space/manage/default/index', [], true),
+                'advanced' => $space->createUrl('/space/manage/default/advanced', [], true),
+                'access_and_content_visibility' => $space->createUrl('/space/manage/security/index', [], true),
+                'permissions' => $space->createUrl('/space/manage/security/permissions', [], true),
+                'modules' => $space->createUrl('/space/manage/module/index', [], true),
+                'members_and_roles' => $space->createUrl('/space/manage/member/index', [], true),
+            ],
+            'access' => [
+                'visibility' => self::choice(Space::visibilityOptions(), self::VISIBILITY, $space->visibility),
+                'join_policy' => self::choice(Space::joinPolicyOptions(), self::JOIN_POLICY, $space->join_policy),
+                'new_members_of_the_site_join' => (bool) $space->auto_add_new_members,
+                'groups_whose_members_join' => array_column(
+                    (new Query())->select(['id' => 'g.id', 'name' => 'g.name'])->from(['gs' => 'group_space'])
+                        ->innerJoin(['g' => '{{group}}'], 'g.id = gs.group_id')
+                        ->where(['gs.space_id' => $space->id])->all(),
+                    'name',
+                    'id',
+                ),
+            ],
+            'content' => [
+                'new_content_starts_as' => $space->getDefaultContentVisibility() == Content::VISIBILITY_PUBLIC
+                    ? 'public: everyone who sees the space sees it'
+                    : 'private: only members see it',
+                'because' => $space->default_content_visibility === null
+                    ? 'the site\'s default for spaces' : 'set in this space',
+            ],
+            'shown_to_others' => [
+                'member_list_hidden' => (bool) $advanced->hideMembers,
+                'about_page_hidden' => (bool) $advanced->hideAbout,
+                'activities_hidden' => (bool) $advanced->hideActivities,
+                'followers_hidden' => (bool) $advanced->hideFollowers,
+            ],
+            'head_counts' => $headCounts,
+            'space_roles' => $roles,
+            'modules' => $modules,
+            'permissions' => $permissions,
+            'settings' => array_map(self::setting(...), $settings),
+        ];
+    }
+
+    public function actionGroup($id)
+    {
+        $group = Group::findOne(['id' => $id]);
+        if ($group === null) {
+            return $this->refuse(404, 'There is no group with that id.');
+        }
+
+        $headCounts = [];
+        foreach ((new Query())->select(['is_group_manager', 'n' => 'COUNT(*)'])->from('group_user')
+            ->where(['group_id' => $group->id])->groupBy('is_group_manager')->all() as $row) {
+            $headCounts[$row['is_group_manager'] ? 'managers' : 'members'] = (int) $row['n'];
+        }
+
+        // What membership of the group allows across the site, as HumHub's
+        // permission manager answers it (user/components/PermissionManager.php).
+        $manager = new PermissionManager();
+        $permissions = [];
+        foreach ($manager->getPermissions() as $permission) {
+            $permissions[self::key($permission)] = self::describe($permission) + [
+                'state' => self::state($manager->getGroupState($group->id, $permission)),
+                'because' => $manager->getGroupState($group->id, $permission, false) !== ''
+                    ? 'set for this group' : 'the module\'s built-in default',
+                'can_be_changed' => $permission->canChangeState($group->id),
+            ];
+        }
+
+        return [
+            'how_to_read' => self::HOW_TO_READ,
+            'id' => (int) $group->id,
+            'name' => $group->name,
+            'is_admin_group' => (bool) $group->is_admin_group,
+            'is_default_group' => (bool) $group->is_default_group,
+            'is_protected' => (bool) $group->is_protected,
+            'show_at_registration' => (bool) $group->show_at_registration,
+            'show_at_directory' => (bool) $group->show_at_directory,
+            'where_to_change' => [
+                'name_and_flags' => Url::to(['/admin/group/edit', 'id' => $group->id], true),
+                'permissions' => Url::to(['/admin/group/manage-permissions', 'id' => $group->id], true),
+                'members' => Url::to(['/admin/group/manage-group-users', 'id' => $group->id], true),
+            ],
+            'head_counts' => $headCounts,
+            'spaces_its_members_join' => array_column(
+                (new Query())->select(['id' => 's.id', 'name' => 's.name'])->from(['gs' => 'group_space'])
+                    ->innerJoin(['s' => 'space'], 's.id = gs.space_id')->where(['gs.group_id' => $group->id])->all(),
+                'name',
+                'id',
+            ),
+            'permissions' => $group->is_admin_group
+                ? 'every permission: a member of an administrative group passes every check'
+                : $permissions,
+        ];
+    }
+
+    /** Ends the request with a status and a message; for beforeAction and the actions alike. */
+    private function refuse(int $status, string $message): bool
+    {
+        Yii::$app->response->statusCode = $status;
+        Yii::$app->response->data = ['code' => $status, 'message' => $message];
+
+        return false;
     }
 
     private static function setting(array $row): array
@@ -330,43 +458,31 @@ class SetupController extends Controller
             + ($answered ? ['value' => $value] : []);
     }
 
-    /** $subject names who the permission is for: a space role, or null for the group that holds it. */
-    private static function permission(array $row, ?string $subject): array
+    /** A choice as the site's own page words it, in the site's language, and what it means. */
+    private static function choice(array $shownAs, array $means, $value): array
     {
-        return ($subject ? [$subject => $row['group_id']] : []) + [
-            'module' => $row['module_id'],
-            'permission' => self::shortName($row['class']),
-            'state' => self::label(self::PERMISSION_STATE, $row['state']),
-        ];
+        return ['shown_as' => $shownAs[$value] ?? null, 'means' => self::label($means, $value)];
+    }
+
+    private static function key(BasePermission $permission): string
+    {
+        return $permission->getModuleId() . ':' . self::shortName($permission->getId());
+    }
+
+    /** The permission in its own words, as the permission pages show it. */
+    private static function describe(BasePermission $permission): array
+    {
+        return ['title' => $permission->getTitle(), 'description' => $permission->getDescription()];
+    }
+
+    private static function state($state): string
+    {
+        return $state == BasePermission::STATE_ALLOW ? 'allow' : 'deny';
     }
 
     private static function summary($count)
     {
         return (int) $count > 0 && (int) $count < 5 ? 'under 5' : (int) $count;
-    }
-
-    /** Notes the permission in the catalogue and returns the key the states are listed under. */
-    private static function catalogue(array &$catalogue, BasePermission $permission): string
-    {
-        $key = $permission->getModuleId() . ':' . self::shortName($permission->getId());
-        $catalogue[$key] ??= ['title' => $permission->getTitle(), 'description' => $permission->getDescription()];
-
-        return $key;
-    }
-
-    private static function state(PermissionManager $manager, $group, BasePermission $permission): string
-    {
-        return $manager->getGroupState($group, $permission) == BasePermission::STATE_ALLOW ? 'allow' : 'deny';
-    }
-
-    private static function groupStates(PermissionManager $manager, array &$catalogue, int $groupId): array
-    {
-        $states = [];
-        foreach ($manager->getPermissions() as $permission) {
-            $states[self::catalogue($catalogue, $permission)] = self::state($manager, $groupId, $permission);
-        }
-
-        return $states;
     }
 
     private static function label(array $labels, $value)

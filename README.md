@@ -96,7 +96,7 @@ the new version answers.
 | `deploy/pre-start.sh` | The image's entrypoint: dumps the database before an upgrade migrates it |
 | `deploy/entrypoint.d/20-update-modules.sh` | Installs the modules the image's list names and updates them all, after a core upgrade has migrated and when the list changes |
 | `deploy/entrypoint.d/30-office-settings.sh` | Points the euro-office module at the document server on every start: the address from the compose file, the JWT secret from `/volume1/docker/secrets/office/office.env`, which the document server's stack (den-frie-vilje/office.denfrievilje.dk) reads too |
-| `deploy/site-setup/` | The site's own HumHub module: `GET /api/v1/site-setup` answers how the site is set up, to whoever presents `SITE_SETUP_TOKEN` |
+| `deploy/site-setup/` | The site's own HumHub module: `GET /api/v1/site-setup` and below answer how the site is set up, to whoever presents `SITE_SETUP_TOKEN` |
 | `deploy/entrypoint.d/40-site-setup.sh` | Installs and enables that module on every start and stores the token's hash |
 | `tools/check-version.sh` | The version-bump check the workflows run before building |
 | `tools/test-modules.sh` | Installs the modules in `deploy/modules.txt` on a fresh HumHub built from the pull request, renders their pages and runs their unit and functional suites |
@@ -167,28 +167,43 @@ To add a customisation, decide which of the three it is, change the file on
 
 ## The site setup, for an assistant
 
-`GET /api/v1/site-setup` with `Authorization: Bearer <token>` answers one JSON
-document that says how the site is set up, so that an assistant can advise
-the people who administer it: the modules and their versions, every space
-with its visibility, join policy, modules, permissions and settings, the
-groups with their permissions, the profile fields, the custom pages and the
-site's settings. It counts members (per space role, per group, by status,
-language, year of registration and recent sign-in) and names none.
+HumHub decides who sees and does what in a space in several layers: the
+space's visibility and join policy, the role a person acts in, whether a
+piece of content is public or private, whether a module is on in the space,
+and the permission each role has, which is set in the space, or by the site
+for every space, or built into the module. No page shows the layers together.
+The `site-setup` module does, for an assistant that helps the people who
+administer spaces to see why a space behaves as it does and what to change.
 
-What it leaves out is the point. It holds no content, no member and no
-member id, and no text beyond the names administrators gave spaces, groups,
-pages and profile fields. A setting's value is answered when it is a number
-or a switch; a text value is answered for the site's name, address, language
-and time zone only, and every other setting is named with whether it is set.
-The document is built from named columns
-(`deploy/site-setup/controllers/SetupController.php`), so a new table or
-column stays out until it is written there.
+| Address | Answers |
+|---|---|
+| `GET /api/v1/site-setup` | The site: every space and group in brief, the modules and what each does in a new space, profile fields, custom pages, settings, and the members in summary |
+| `GET /api/v1/site-setup/space/<id>` | One space: who sees it and joins it, what new content starts as, every module with its state, and every permission with its state for each role |
+| `GET /api/v1/site-setup/group/<id>` | One group: its flags, the spaces its members join, and every site-wide permission with its state |
 
-The token is not a HumHub account: it opens this address and nothing else.
-It is `SITE_SETUP_TOKEN` in the stack's env file on the NAS, and the
-entrypoint stores its hash on every start; with no token the address refuses
-everyone. To withdraw it, remove the line or change the value and restart
-the stack.
+Each state comes with `because`, which says where it was decided (in this
+space, the site's default, the module's built-in default) and whether it can
+be changed, and each part comes with `where_to_change`, the address of the
+page in HumHub on which it is changed. The states are the answers of
+HumHub's own permission manager and module manager, read and never written,
+so they are what the site acts on. Choices carry the words the site's own
+pages use, so the assistant can quote the label a person will look for.
+
+What the answers leave out is the point. They hold no content, no member and
+no member id, and no text beyond the names administrators gave spaces,
+groups, pages and profile fields; members are counted, and a group of fewer
+than five in a breakdown is answered as "under 5". A setting's value is
+answered when it is a number of at most six digits or a switch; a text value
+is answered for the site's name, address, language and time zone only, and
+every other setting is named with whether it is set. The answers are built
+from named columns (`deploy/site-setup/controllers/SetupController.php`), so
+a new table or column stays out until it is written there.
+
+Send the token as `Authorization: Bearer <token>`. It is not a HumHub
+account: it opens these addresses and nothing else. It is `SITE_SETUP_TOKEN`
+in the stack's env file on the NAS, and the entrypoint stores its hash on
+every start; with no token the addresses refuse everyone. To withdraw it,
+remove the line or change the value and restart the stack.
 
 ## Refreshing staging
 

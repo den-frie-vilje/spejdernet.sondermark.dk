@@ -2,7 +2,7 @@
     "id": "site-setup",
     "version": "1.0.0",
     "name": "Site Setup",
-    "description": "Answers GET /api/v1/site-setup with how the site is set up: modules, spaces, groups, permissions and settings. No content and no members.",
+    "description": "Answers GET /api/v1/site-setup with how the site is set up: who sees each space, what each role may do there and why, which modules run there, and where each thing is changed. No content and no members.",
     "humhub": {
         "minVersion": "1.19"
     },

@@ -33,7 +33,7 @@ finish() {
     compose logs --no-color --tail 100 humhub || true
   fi
   compose down -v --remove-orphans > /dev/null 2>&1 || true
-  rm -f "$JAR" "$BODY" "$BODY.known" "$BODY.failing" "$ROWS"
+  rm -f "$JAR" "$BODY" "$BODY.known" "$BODY.failing" "$BODY.all" "$ROWS"
   exit "$status"
 }
 trap finish EXIT
@@ -132,8 +132,8 @@ echo "5/6 asking the site-setup module how the site is set up"
 # The entrypoint script is run as the stacks run it (the test stack mounts no
 # entrypoint.d): it installs the module the image carries and stores the
 # token's hash. The address must refuse a missing and a wrong token, also
-# from the signed-in administrator, and answer the right one with the setup
-# and nothing that names a member. The same search first finds something
+# from the signed-in administrator, and answer the right one with the site,
+# a space and a group, and nothing that names a member. The same search first finds something
 # known to be in the answer, so a search that matches nothing is no pass.
 # As the web user, like yii above: this stack caches in files, and a console
 # run as root leaves cache files the web application cannot write.
@@ -143,24 +143,14 @@ compose exec -T -u nginx -e SITE_SETUP_TOKEN=test-site-setup humhub sh < deploy/
 code=$(page "$URL/space/create/create" --data-urlencode "_csrf=$CSRF" --data-urlencode 'Space[name]=Trop' --data-urlencode 'Space[visibility]=1' --data-urlencode 'Space[join_policy]=1')
 [ "$code" = 200 ] || fail "creating a space answered $code"
 db() { compose exec -T db mariadb -uroot -proot -N -B humhub -e "$1"; }
+ask() { page "$URL/api/v1/site-setup$1" -H 'Authorization: Bearer test-site-setup'; }
 code=$(page "$URL/api/v1/site-setup")
 [ "$code" = 403 ] || fail "site-setup answered $code without a token"
 code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer wrong')
 [ "$code" = 403 ] || fail "site-setup answered $code to a wrong token"
-code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
-[ "$code" = 200 ] || fail "site-setup answered $code to its token"
-[ "$(db 'SELECT COUNT(*) FROM space WHERE name = "Trop"')" = 1 ] || fail "the space was not created"
-grep -q '"name":"Trop","visibility":"registered users","join_policy":"invitation and application"' "$BODY" || fail "site-setup does not describe the space"
-grep -q '"id":"calendar","version":"[0-9.]*"' "$BODY" || fail "site-setup does not list the calendar module"
-grep -q '"by_status":{"enabled":' "$BODY" || fail "site-setup does not count the members"
-# The question the document is for: may a role do a thing in a space.
-grep -q '"effective_permissions":{"owner":{"[a-z_-]*:[A-Za-z]*":"\(allow\|deny\)"' "$BODY" || fail "site-setup does not say what a role may do in a space"
-# Where a thing is changed: the page the answer names must be a page.
-PAGE=$(grep -oE '"permissions":"[^"]*manage[^"]*security[^"]*permissions[^"]*"' "$BODY" | head -1 | cut -d'"' -f4 | sed -e 's|\\/|/|g')
-[ -n "$PAGE" ] || fail "site-setup names no page for a space's permissions"
-code=$(page "$PAGE")
-[ "$code" = 200 ] || fail "the page site-setup names for a space's permissions answered $code: $PAGE"
-code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
+SPACE_ID=$(db 'SELECT id FROM space WHERE name = "Trop"')
+[ -n "$SPACE_ID" ] || fail "the space was not created"
+GROUP_ID=$(db 'SELECT id FROM `group` ORDER BY is_admin_group, id LIMIT 1')
 # What must stay out: every e-mail address, username, name and stored secret
 # in the database, the prose of a space and a group, a setting holding text
 # and one whose name says it is a key. The administrator's username is left
@@ -168,14 +158,33 @@ code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
 db "UPDATE space SET description = 'leak-space-description', about = 'leak-space-about';
   UPDATE \`group\` SET description = 'leak-group-description';
   INSERT INTO setting (name, value, module_id) VALUES ('leakText', 'leak-setting-text', 'base'), ('leakApiKey', '481516', 'base'), ('leakLongNumber', '4815162342', 'base'), ('shownNumber', '4242', 'base')"
-code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
-[ "$code" = 200 ] || fail "site-setup answered $code to its token"
-grep -q '"name":"shownNumber","set":true,"value":"4242"' "$BODY" || fail "site-setup does not answer a numeric setting"
+: > "$BODY.all"
+for path in "" "/space/$SPACE_ID" "/group/$GROUP_ID"; do
+  code=$(ask "$path")
+  [ "$code" = 200 ] || fail "site-setup$path answered $code to its token"
+  cat "$BODY" >> "$BODY.all"; echo >> "$BODY.all"
+done
+has() { grep -q "$1" "$BODY.all" || fail "site-setup does not $2"; }
+has '"name":"Trop","visibility":{"shown_as":"[^"]*","means":"registered users' 'describe the space'
+has '"id":"calendar","version":"[0-9.]*","name":"[^"]*","description":"[^"]*","enabled":true' 'list the calendar module'
+has '"by_status":{"enabled":' 'count the members'
+has '"name":"shownNumber","set":true,"value":"4242"' 'answer a numeric setting'
+# The questions the answers are for: may a role do a thing in a space, and
+# why; does a module run there, and why.
+has '"roles":{"owner":{"state":"\(allow\|deny\)","because":"[^"]*","can_be_changed":\(true\|false\)}' 'say what a role may do in a space and why'
+has '"calendar":{"name":"[^"]*","state":"\(on\|off\)","because":"[^"]*","can_be_changed_in_this_space":' 'say whether a module runs in a space and why'
+# Where a thing is changed: the page the answer names must be a page.
+PAGE=$(grep -oE '"permissions":"[^"]*manage[^"]*security[^"]*permissions[^"]*"' "$BODY.all" | head -1 | cut -d'"' -f4 | sed -e 's|\\/|/|g')
+[ -n "$PAGE" ] || fail "site-setup names no page for a space's permissions"
+code=$(page "$PAGE")
+[ "$code" = 200 ] || fail "the page site-setup names for a space's permissions answered $code: $PAGE"
+code=$(ask /space/999999)
+[ "$code" = 404 ] || fail "site-setup answered $code for a space that does not exist"
 db "SELECT email FROM user UNION SELECT username FROM user WHERE username <> 'admin' UNION SELECT firstname FROM profile UNION SELECT lastname FROM profile UNION SELECT value FROM setting WHERE name REGEXP 'secret|password|key|token|hash' AND value <> ''" | sed -e 's/.*/"&"/' > "$BODY.known"
 [ -s "$BODY.known" ] || fail "the database named no member to search the site setup for"
-LEAKED=$({ grep -oFf "$BODY.known" "$BODY"; grep -oE 'leak-[a-z-]+|481516[0-9]*' "$BODY"; } | sort -u || true)
+LEAKED=$({ grep -oFf "$BODY.known" "$BODY.all"; grep -oE 'leak-[a-z-]+|481516[0-9]*' "$BODY.all"; } | sort -u || true)
 [ -z "$LEAKED" ] || fail "site-setup answered with member data or a secret: $(echo $LEAKED)"
-echo "  200 /api/v1/site-setup, $(wc -c < "$BODY" | tr -d ' ') bytes, no member and no secret in it"
+echo "  200 /api/v1/site-setup, a space and a group: $(wc -c < "$BODY.all" | tr -d ' ') bytes, no member and no secret in them"
 compose exec -T -u nginx humhub sh < deploy/entrypoint.d/40-site-setup.sh
 code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
 [ "$code" = 403 ] || fail "site-setup answered $code after its token was removed"
