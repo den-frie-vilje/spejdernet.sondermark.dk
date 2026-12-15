@@ -38,6 +38,14 @@ use yii\web\Response;
  * module's tokenHash setting holds (deploy/entrypoint.d/40-site-setup.sh
  * writes it from SITE_SETUP_TOKEN), so the token opens these addresses and
  * nothing else on the site. Without a stored hash every request is refused.
+ *
+ * This is a deliberate step off HumHub's pattern for a module's API, which
+ * is the restApiAddRules event and a controller extending the REST module's
+ * BaseController (rest/docs/DEVELOPER.md). That pattern signs a HumHub user
+ * in (rest/components/User.php, loginByAccessToken), so its token is an
+ * account that reaches every other REST address with the account's rights.
+ * These answers go to an assistant that must read nothing but the setup
+ * (the board's decision, Ole 2026-12-15), so the caller is no account.
  */
 class SetupController extends Controller
 {
