@@ -1,0 +1,15 @@
+{
+    "id": "site-setup",
+    "version": "1.0.0",
+    "name": "Site Setup",
+    "description": "Answers GET /api/v1/site-setup with how the site is set up: modules, spaces, groups, permissions and settings. No content and no members.",
+    "humhub": {
+        "minVersion": "1.19"
+    },
+    "homepage": "https://github.com/den-frie-vilje/spejdernet.sondermark.dk",
+    "authors": [
+        {
+            "name": "Den Frie Vilje ApS"
+        }
+    ]
+}

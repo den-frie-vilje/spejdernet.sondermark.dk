@@ -96,6 +96,8 @@ the new version answers.
 | `deploy/pre-start.sh` | The image's entrypoint: dumps the database before an upgrade migrates it |
 | `deploy/entrypoint.d/20-update-modules.sh` | Installs the modules the image's list names and updates them all, after a core upgrade has migrated and when the list changes |
 | `deploy/entrypoint.d/30-office-settings.sh` | Points the euro-office module at the document server on every start: the address from the compose file, the JWT secret from `/volume1/docker/secrets/office/office.env`, which the document server's stack (den-frie-vilje/office.denfrievilje.dk) reads too |
+| `deploy/site-setup/` | The site's own HumHub module: `GET /api/v1/site-setup` answers how the site is set up, to whoever presents `SITE_SETUP_TOKEN` |
+| `deploy/entrypoint.d/40-site-setup.sh` | Installs and enables that module on every start and stores the token's hash |
 | `tools/check-version.sh` | The version-bump check the workflows run before building |
 | `tools/test-modules.sh` | Installs the modules in `deploy/modules.txt` on a fresh HumHub built from the pull request, renders their pages and runs their unit and functional suites |
 | `tools/bump-humhub.sh` | Moves the Dockerfiles to the newest HumHub the image fork has built |
@@ -162,6 +164,31 @@ Three kinds of configuration, three places:
 
 To add a customisation, decide which of the three it is, change the file on
 `staging`, and promote it with the next staging to main pull request.
+
+## The site setup, for an assistant
+
+`GET /api/v1/site-setup` with `Authorization: Bearer <token>` answers one JSON
+document that says how the site is set up, so that an assistant can advise
+the people who administer it: the modules and their versions, every space
+with its visibility, join policy, modules, permissions and settings, the
+groups with their permissions, the profile fields, the custom pages and the
+site's settings. It counts members (per space role, per group, by status,
+language, year of registration and recent sign-in) and names none.
+
+What it leaves out is the point. It holds no content, no member and no
+member id, and no text beyond the names administrators gave spaces, groups,
+pages and profile fields. A setting's value is answered when it is a number
+or a switch; a text value is answered for the site's name, address, language
+and time zone only, and every other setting is named with whether it is set.
+The document is built from named columns
+(`deploy/site-setup/controllers/SetupController.php`), so a new table or
+column stays out until it is written there.
+
+The token is not a HumHub account: it opens this address and nothing else.
+It is `SITE_SETUP_TOKEN` in the stack's env file on the NAS, and the
+entrypoint stores its hash on every start; with no token the address refuses
+everyone. To withdraw it, remove the line or change the value and restart
+the stack.
 
 ## Refreshing staging
 

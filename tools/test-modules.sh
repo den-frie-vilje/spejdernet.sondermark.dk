@@ -3,7 +3,8 @@
 # community's marketplace modules: brings deploy/compose.test.yml up on an
 # empty database, signs in as the test administrator, installs and enables
 # every module in deploy/modules.txt through the marketplace the way an
-# administrator does, renders the pages the modules take part in, and runs
+# administrator does, renders the pages the modules take part in, asks the
+# site's own site-setup module for the setup, and runs
 # the unit and functional tests each module ships. A table at the end says
 # how every module fared; on GitHub it is the job summary. Runs on a pull
 # request (.github/workflows/test-modules.yml), every day against the newest
@@ -45,10 +46,10 @@ token() { grep -oE 'name="csrf-token" content="[^"]+"' "$BODY" | cut -d'"' -f4; 
 # One line of the table per module: id|version|installed|unit|functional.
 row() { echo "$1|$2|$3|$4|$5" >> "$ROWS"; }
 
-echo "1/5 building the images and installing HumHub on an empty database"
+echo "1/6 building the images and installing HumHub on an empty database"
 compose up -d --build --wait --wait-timeout 900
 
-echo "2/5 signing in as the test administrator"
+echo "2/6 signing in as the test administrator"
 # Sign-in is two steps since 1.19: the username, then the password
 # (humhub/modules/user/controllers/AuthController.php, actionLogin and actionPassword).
 page "$URL/user/auth/login" > /dev/null
@@ -61,7 +62,7 @@ code=$(page "$URL/dashboard")
 [ "$code" = 200 ] || fail "the dashboard answered $code after sign-in"
 CSRF=$(token)
 
-echo "3/5 installing and enabling the modules in deploy/modules.txt"
+echo "3/6 installing and enabling the modules in deploy/modules.txt"
 # Through the marketplace pages rather than the console: the console
 # installer runs without third-party modules loaded, and a module whose
 # requirements.php looks one up (external_calendar needs calendar) fails there.
@@ -100,7 +101,7 @@ yii integrity/run
 LIST=$(yii module/list)
 version() { printf '%s\n' "$LIST" | awk -v m="$1" '$1 == m { print $3 }'; }
 
-echo "4/5 rendering the pages and reading the application log"
+echo "4/6 rendering the pages and reading the application log"
 # A page passes with 200 and no error page in the body. A module without a
 # page of its own answers 404 to every candidate path; that is reported, not
 # failed, since the module's widgets are rendered by the pages below.
@@ -127,7 +128,53 @@ done
 ERRORS=$(compose exec -T humhub sh -c 'cat /var/www/localhost/htdocs/protected/runtime/logs/app.log' | grep -E '\[error\]' || true)
 [ -z "$ERRORS" ] || { printf '%s\n' "$ERRORS"; fail "errors in protected/runtime/logs/app.log"; }
 
-echo "5/5 running the unit and functional tests the modules ship"
+echo "5/6 asking the site-setup module how the site is set up"
+# The entrypoint script is run as the stacks run it (the test stack mounts no
+# entrypoint.d): it installs the module the image carries and stores the
+# token's hash. The address must refuse a missing and a wrong token, also
+# from the signed-in administrator, and answer the right one with the setup
+# and nothing that names a member. The same search first finds something
+# known to be in the answer, so a search that matches nothing is no pass.
+compose exec -T -e SITE_SETUP_TOKEN=test-site-setup humhub sh < deploy/entrypoint.d/40-site-setup.sh
+db() { compose exec -T db mariadb -uroot -proot -N -B humhub -e "$1"; }
+code=$(page "$URL/api/v1/site-setup")
+[ "$code" = 403 ] || fail "site-setup answered $code without a token"
+code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer wrong')
+[ "$code" = 403 ] || fail "site-setup answered $code to a wrong token"
+code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
+[ "$code" = 200 ] || fail "site-setup answered $code to its token"
+SPACE=$(db 'SELECT name FROM space ORDER BY id LIMIT 1')
+[ -n "$SPACE" ] && grep -qF "\"name\":\"$SPACE\"" "$BODY" || fail "site-setup does not name the space \"$SPACE\""
+grep -q '"id":"calendar","version":"[0-9.]*"' "$BODY" || fail "site-setup does not list the calendar module"
+grep -q '"by_status":{"enabled":' "$BODY" || fail "site-setup does not count the members"
+# The question the document is for: may a role do a thing in a space.
+grep -q '"effective_permissions":{"owner":{"[a-z_-]*:[A-Za-z]*":"\(allow\|deny\)"' "$BODY" || fail "site-setup does not say what a role may do in a space"
+# Where a thing is changed: the page the answer names must be a page.
+PAGE=$(grep -oE '"permissions":"[^"]*manage[^"]*security[^"]*permissions[^"]*"' "$BODY" | head -1 | cut -d'"' -f4 | sed -e 's|\\/|/|g')
+[ -n "$PAGE" ] || fail "site-setup names no page for a space's permissions"
+code=$(page "$PAGE")
+[ "$code" = 200 ] || fail "the page site-setup names for a space's permissions answered $code: $PAGE"
+code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
+# What must stay out: every e-mail address, username, name and stored secret
+# in the database, the prose of a space and a group, a setting holding text
+# and one whose name says it is a key. The administrator's username is left
+# out of the search, since the space role of that name is in the answer.
+db "UPDATE space SET description = 'leak-space-description', about = 'leak-space-about';
+  UPDATE \`group\` SET description = 'leak-group-description';
+  INSERT INTO setting (name, value, module_id) VALUES ('leakText', 'leak-setting-text', 'base'), ('leakApiKey', '481516', 'base'), ('leakLongNumber', '4815162342', 'base'), ('shownNumber', '4242', 'base')"
+code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
+[ "$code" = 200 ] || fail "site-setup answered $code to its token"
+grep -q '"name":"shownNumber","set":true,"value":"4242"' "$BODY" || fail "site-setup does not answer a numeric setting"
+db "SELECT email FROM user UNION SELECT username FROM user WHERE username <> 'admin' UNION SELECT firstname FROM profile UNION SELECT lastname FROM profile UNION SELECT value FROM setting WHERE name REGEXP 'secret|password|key|token|hash' AND value <> ''" | sed -e 's/.*/"&"/' > "$BODY.known"
+[ -s "$BODY.known" ] || fail "the database named no member to search the site setup for"
+LEAKED=$({ grep -oFf "$BODY.known" "$BODY"; grep -oE 'leak-[a-z-]+|481516[0-9]*' "$BODY"; } | sort -u || true)
+[ -z "$LEAKED" ] || fail "site-setup answered with member data or a secret: $(echo $LEAKED)"
+echo "  200 /api/v1/site-setup, $(wc -c < "$BODY" | tr -d ' ') bytes, no member and no secret in it"
+compose exec -T humhub sh < deploy/entrypoint.d/40-site-setup.sh
+code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
+[ "$code" = 403 ] || fail "site-setup answered $code after its token was removed"
+
+echo "6/6 running the unit and functional tests the modules ship"
 # Most marketplace modules ship Codeception suites, and the image carries
 # HumHub's test harness (protected/humhub/tests, index-test.php) but not the
 # development packages the suites load, so the throwaway container gets them:

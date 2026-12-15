@@ -18,6 +18,9 @@ RUN apk --no-cache add icu-data-full
 # The modules the test last passed with, read by
 # deploy/entrypoint.d/20-update-modules.sh.
 COPY deploy/modules.txt /usr/local/share/humhub-modules.txt
+# The site's own module, installed into the modules folder by
+# deploy/entrypoint.d/40-site-setup.sh on every start.
+COPY deploy/site-setup /usr/local/share/humhub-site-setup
 COPY --chmod=755 deploy/pre-start.sh /usr/local/bin/pre-start
 ENTRYPOINT ["/usr/local/bin/pre-start"]
 # ENTRYPOINT resets the image's CMD, so it is repeated from upstream.
