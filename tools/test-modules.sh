@@ -29,6 +29,8 @@ finish() {
   if [ "$status" -ne 0 ]; then
     echo "--- last response, error lines"
     sed -e 's/<[^>]*>//g' "$BODY" | grep -iE 'error|exception' | head -20 || true
+    echo "--- protected/runtime/logs/app.log, the last errors"
+    compose exec -T humhub sh -c 'grep -A14 "\[error\]" /var/www/localhost/htdocs/protected/runtime/logs/app.log | tail -60' || true
     echo "--- humhub container log, last 100 lines"
     compose logs --no-color --tail 100 humhub || true
   fi
