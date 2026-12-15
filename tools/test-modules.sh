@@ -3,7 +3,8 @@
 # community's marketplace modules: brings deploy/compose.test.yml up on an
 # empty database, signs in as the test administrator, installs and enables
 # every module in deploy/modules.txt through the marketplace the way an
-# administrator does, renders the pages the modules take part in, and runs
+# administrator does, renders the pages the modules take part in, asks the
+# site's own site-setup-advisor module for the setup, and runs
 # the unit and functional tests each module ships. A table at the end says
 # how every module fared; on GitHub it is the job summary. Runs on a pull
 # request (.github/workflows/test-modules.yml), every day against the newest
@@ -28,11 +29,13 @@ finish() {
   if [ "$status" -ne 0 ]; then
     echo "--- last response, error lines"
     sed -e 's/<[^>]*>//g' "$BODY" | grep -iE 'error|exception' | head -20 || true
+    echo "--- protected/runtime/logs/app.log, the last errors"
+    compose exec -T humhub sh -c 'grep -A14 "\[error\]" /var/www/localhost/htdocs/protected/runtime/logs/app.log | tail -60' || true
     echo "--- humhub container log, last 100 lines"
     compose logs --no-color --tail 100 humhub || true
   fi
   compose down -v --remove-orphans > /dev/null 2>&1 || true
-  rm -f "$JAR" "$BODY" "$BODY.known" "$BODY.failing" "$ROWS"
+  rm -f "$JAR" "$BODY" "$BODY.known" "$BODY.failing" "$BODY.all" "$BODY.head" "$ROWS"
   exit "$status"
 }
 trap finish EXIT
@@ -45,10 +48,10 @@ token() { grep -oE 'name="csrf-token" content="[^"]+"' "$BODY" | cut -d'"' -f4; 
 # One line of the table per module: id|version|installed|unit|functional.
 row() { echo "$1|$2|$3|$4|$5" >> "$ROWS"; }
 
-echo "1/5 building the images and installing HumHub on an empty database"
+echo "1/6 building the images and installing HumHub on an empty database"
 compose up -d --build --wait --wait-timeout 900
 
-echo "2/5 signing in as the test administrator"
+echo "2/6 signing in as the test administrator"
 # Sign-in is two steps since 1.19: the username, then the password
 # (humhub/modules/user/controllers/AuthController.php, actionLogin and actionPassword).
 page "$URL/user/auth/login" > /dev/null
@@ -61,7 +64,7 @@ code=$(page "$URL/dashboard")
 [ "$code" = 200 ] || fail "the dashboard answered $code after sign-in"
 CSRF=$(token)
 
-echo "3/5 installing and enabling the modules in deploy/modules.txt"
+echo "3/6 installing and enabling the modules in deploy/modules.txt"
 # Through the marketplace pages rather than the console: the console
 # installer runs without third-party modules loaded, and a module whose
 # requirements.php looks one up (external_calendar needs calendar) fails there.
@@ -100,7 +103,7 @@ yii integrity/run
 LIST=$(yii module/list)
 version() { printf '%s\n' "$LIST" | awk -v m="$1" '$1 == m { print $3 }'; }
 
-echo "4/5 rendering the pages and reading the application log"
+echo "4/6 rendering the pages and reading the application log"
 # A page passes with 200 and no error page in the body. A module without a
 # page of its own answers 404 to every candidate path; that is reported, not
 # failed, since the module's widgets are rendered by the pages below.
@@ -127,7 +130,130 @@ done
 ERRORS=$(compose exec -T humhub sh -c 'cat /var/www/localhost/htdocs/protected/runtime/logs/app.log' | grep -E '\[error\]' || true)
 [ -z "$ERRORS" ] || { printf '%s\n' "$ERRORS"; fail "errors in protected/runtime/logs/app.log"; }
 
-echo "5/5 running the unit and functional tests the modules ship"
+echo "5/6 asking the site-setup-advisor module how the site is set up"
+# The entrypoint script is run as the stacks run it (the test stack mounts no
+# entrypoint.d), but as the web user, like yii above: this stack caches in
+# files, and a console run as root leaves cache files the web application
+# cannot write. The caller is the assistant: it has the token and no cookie,
+# so these requests use no cookie jar.
+sha() { printf %s "$1" | compose exec -T humhub sha256sum | cut -d' ' -f1; }
+setup() { compose exec -T -u nginx -e "SITE_SETUP_ADVISOR_TOKEN_SHA256=$1" humhub sh < deploy/entrypoint.d/40-site-setup-advisor.sh; }
+db() { compose exec -T db mariadb -uroot -proot -N -B humhub -e "$1"; }
+# Prints the status code; the body lands in $BODY, the headers in $BODY.head.
+api() { curl -sS -o "$BODY" -D "$BODY.head" --max-time 120 -w '%{http_code}' "$@"; }
+ask() { path=$1; shift; api "$URL/api/v1/site-setup-advisor$path" -H "Authorization: Bearer $TOKEN" "$@"; }
+refused() { [ "$1" = 403 ] || fail "site-setup-advisor answered $1 $2"; }
+TOKEN=test-site-setup-advisor-first
+setup "$(sha "$TOKEN")"
+
+# The empty database holds no space; one is created as an administrator
+# creates it (space/controllers/CreateController.php, actionCreate), with a
+# description as the form sends one: without it the space's pages answer 500
+# (Space::getDisplayNameSub returns null where it promises a string).
+code=$(page "$URL/space/create/create" --data-urlencode "_csrf=$CSRF" --data-urlencode 'Space[name]=Trop' --data-urlencode 'Space[description]=The troop' --data-urlencode 'Space[visibility]=1' --data-urlencode 'Space[join_policy]=1')
+[ "$code" = 200 ] || fail "creating a space answered $code"
+SPACE_ID=$(db 'SELECT id FROM space WHERE name = "Trop"')
+CONTAINER=$(db 'SELECT contentcontainer_id FROM space WHERE name = "Trop"')
+[ -n "$SPACE_ID" ] || fail "the space was not created"
+
+# Who gets in: nobody without the token, in whatever form or by whatever road.
+refused "$(api "$URL/api/v1/site-setup-advisor")" "without a token"
+refused "$(page "$URL/api/v1/site-setup-advisor")" "to the signed-in administrator without a token"
+refused "$(api "$URL/api/v1/site-setup-advisor" -H 'Authorization: Bearer wrong')" "to a wrong token"
+refused "$(api "$URL/api/v1/site-setup-advisor" -H "Authorization: bearer $TOKEN")" "to a lower-case scheme"
+refused "$(api "$URL/api/v1/site-setup-advisor" -H "Authorization: Bearer $(echo "$TOKEN" | tr a-z A-Z)")" "to the token in upper case"
+refused "$(api "$URL/api/v1/site-setup-advisor" -H "Authorization: $TOKEN")" "to the bare token"
+refused "$(api "$URL/api/v1/site-setup-advisor" -H "Authorization: Basic $TOKEN")" "to the token as Basic"
+grep -qi '^cache-control: no-store' "$BODY.head" || fail "a refusal from site-setup-advisor may be cached"
+for road in /site-setup-advisor/setup/index "/site-setup-advisor/setup/space?id=$SPACE_ID" '/index.php?r=site-setup-advisor%2Fsetup%2Findex'; do
+  code=$(api "$URL$road")
+  [ "$code" != 200 ] || fail "site-setup-advisor answered 200 without a token at $road"
+done
+for verb in POST PUT DELETE; do
+  code=$(ask "" -X "$verb")
+  [ "$code" != 200 ] || fail "site-setup-advisor answered 200 to $verb"
+done
+code=$(api "$URL/site-setup-advisor/setup/space?id=${SPACE_ID}abc" -H "Authorization: Bearer $TOKEN")
+[ "$code" = 400 ] || fail "site-setup-advisor answered $code to an id that is no number"
+code=$(ask /space/999999)
+[ "$code" = 404 ] || fail "site-setup-advisor answered $code for a space that does not exist"
+grep -q 'There is no space with that id' "$BODY" || fail "site-setup-advisor does not say why it answered 404"
+
+# Where a thing is changed: the page the answer names must be a page.
+code=$(ask "/space/$SPACE_ID")
+[ "$code" = 200 ] || fail "site-setup-advisor/space/$SPACE_ID answered $code to its token"
+PAGE=$(grep -oE '"permissions":"[^"]*manage[^"]*security[^"]*permissions[^"]*"' "$BODY" | head -1 | cut -d'"' -f4 | sed -e 's|\\/|/|g')
+[ -n "$PAGE" ] || fail "site-setup-advisor names no page for a space's permissions"
+code=$(page "$PAGE")
+[ "$code" = 200 ] || fail "the page site-setup-advisor names for a space's permissions answered $code: $PAGE"
+
+# Two things a space administrator can be puzzled by, stored as HumHub
+# stores them (PermissionManager::setGroupState): in this space a moderator
+# may not manage content, and in every space a member may not create public
+# content. The answers must say deny for each and where it was decided.
+db "INSERT INTO contentcontainer_permission (permission_id, contentcontainer_id, group_id, module_id, class, state) VALUES ('humhub\\\\modules\\\\content\\\\permissions\\\\ManageContent', $CONTAINER, 'moderator', 'content', 'humhub\\\\modules\\\\content\\\\permissions\\\\ManageContent', 0);
+  INSERT INTO contentcontainer_default_permission (permission_id, contentcontainer_class, group_id, module_id, class, state) VALUES ('humhub\\\\modules\\\\content\\\\permissions\\\\CreatePublicContent', 'humhub\\\\modules\\\\space\\\\models\\\\Space', 'member', 'content', 'humhub\\\\modules\\\\content\\\\permissions\\\\CreatePublicContent', 0)"
+# HumHub caches the defaults for every space (ContentContainerPermissionManager).
+yii cache/flush-all > /dev/null
+
+# What must stay out. Everything that names the member or is prose, a key or
+# an id is given a mark: the member's username, address and names, the
+# membership's message, the prose of the space and the group, settings of the
+# site and of the space, one of them the space's list of blocked member ids.
+db "UPDATE user SET username = 'leak-username', email = 'leak-email@example.org';
+  UPDATE profile SET firstname = 'leak-firstname', lastname = 'leak-lastname';
+  UPDATE space_membership SET request_message = 'leak-request-message';
+  UPDATE space SET description = 'leak-space-description', about = 'leak-space-about';
+  UPDATE \`group\` SET description = 'leak-group-description';
+  INSERT INTO contentcontainer_setting (module_id, contentcontainer_id, name, value) VALUES ('space', $CONTAINER, 'blockedUsers', '481516'), ('space', $CONTAINER, 'leakSpaceSetting', 'leak-space-setting');
+  INSERT INTO setting (name, value, module_id) VALUES ('leakText', 'leak-setting-text', 'base'), ('leakApiKey', '481516', 'base'), ('leakNumber', '4815162', 'user')"
+: > "$BODY.all"
+for path in "" "/space/$SPACE_ID" $(db 'SELECT CONCAT("/group/", id) FROM `group`'); do
+  code=$(ask "$path")
+  [ "$code" = 200 ] || fail "site-setup-advisor$path answered $code to its token"
+  grep -qi '^cache-control: no-store' "$BODY.head" || fail "the answer of site-setup-advisor$path may be cached"
+  cat "$BODY" >> "$BODY.all"; echo >> "$BODY.all"
+done
+# One search for the marks and for the space's name: it must find the name,
+# which is in the answers, and nothing else. A search that finds nothing at
+# all has proven nothing.
+FOUND=$(grep -oE 'Trop|leak[A-Za-z-]*|blockedUsers|481516[0-9]*' "$BODY.all" | sort -u | tr '\n' ' ')
+[ "$FOUND" = "Trop " ] || fail "site-setup-advisor answered with what must stay out, or the search is broken; found: $FOUND"
+# And every stored secret of the installation, wherever it stands in the answers.
+db "SELECT value FROM setting WHERE CHAR_LENGTH(value) >= 8 AND name REGEXP 'secret|passw|key|token|salt|hash|dsn|licen'" > "$BODY.known"
+[ -s "$BODY.known" ] || fail "the database named no secret to search the site setup for"
+! grep -qFf "$BODY.known" "$BODY.all" || fail "site-setup-advisor answered with a stored secret"
+
+has() { grep -q "$1" "$BODY.all" || fail "site-setup-advisor does not $2"; }
+has '"name":"Trop","visibility":{"shown_as":"[^"]*","means":"registered users' 'describe the space'
+has '"id":"calendar","version":"[0-9.]*","name":"[^"]*","description":"[^"]*","enabled":true' 'list the calendar module'
+has '"users_by_status":{"enabled":"under 5"' 'count the members without counting them out'
+has '"settings":{"base":{"name":' 'answer the settings that decide access'
+has '"for_the_assistant":{"what_this_is":"[^"]*","addresses":{"[^"]*/api/v1/site-setup-advisor":' 'tell the assistant how to use it'
+has '"start_at":"[^"]*/api/v1/site-setup-advisor"' 'point from a space to where the assistant starts'
+# The questions the answers are for: may a role do a thing in a space, and
+# why; does a module run there, and why.
+has '"roles":{"owner":{"state":"\(allow\|deny\)","because":"[^"]*","can_be_changed":\(true\|false\)}' 'say what a role may do in a space and why'
+has '"calendar":{"name":"[^"]*","state":"\(on\|off\)","because":"[^"]*","can_be_changed_in_this_space":' 'say whether a module runs in a space and why'
+has '"moderator":{"state":"deny","because":"set in this space"' 'trace a denied permission to the space that set it'
+has '"member":{"state":"deny","because":"the default for every space' 'trace a denied permission to the default for every space'
+has '"calendar":{"name":"[^"]*","state":"off","because":"the site.s default for spaces","can_be_changed_in_this_space":true' 'say that a module is off in the space and can be turned on there'
+echo "  200 /api/v1/site-setup-advisor, a space and the groups: $(wc -c < "$BODY.all" | tr -d ' ') bytes, nothing in them that must stay out"
+
+# The token is changed and withdrawn: the earlier one must stop at once.
+FIRST=$TOKEN
+TOKEN=test-site-setup-advisor-second
+setup "$(sha "$TOKEN")"
+refused "$(api "$URL/api/v1/site-setup-advisor" -H "Authorization: Bearer $FIRST")" "to the token that was replaced"
+[ "$(ask "")" = 200 ] || fail "site-setup-advisor refused the new token"
+setup not-a-hash
+refused "$(ask "")" "although its hash was no hash"
+setup "$(sha "$TOKEN")"
+[ "$(ask "")" = 200 ] || fail "site-setup-advisor refused the token that was set again"
+setup ""
+refused "$(ask "")" "after its token was withdrawn"
+
+echo "6/6 running the unit and functional tests the modules ship"
 # Most marketplace modules ship Codeception suites, and the image carries
 # HumHub's test harness (protected/humhub/tests, index-test.php) but not the
 # development packages the suites load, so the throwaway container gets them:
