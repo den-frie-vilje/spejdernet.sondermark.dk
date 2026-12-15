@@ -187,6 +187,15 @@ PAGE=$(grep -oE '"permissions":"[^"]*manage[^"]*security[^"]*permissions[^"]*"' 
 code=$(page "$PAGE")
 [ "$code" = 200 ] || fail "the page site-setup names for a space's permissions answered $code: $PAGE"
 
+# Two things a space administrator can be puzzled by, stored as HumHub
+# stores them (PermissionManager::setGroupState): in this space a moderator
+# may not manage content, and in every space a member may not create public
+# content. The answers must say deny for each and where it was decided.
+db "INSERT INTO contentcontainer_permission (permission_id, contentcontainer_id, group_id, module_id, class, state) VALUES ('humhub\\\\modules\\\\content\\\\permissions\\\\ManageContent', $CONTAINER, 'moderator', 'content', 'humhub\\\\modules\\\\content\\\\permissions\\\\ManageContent', 0);
+  INSERT INTO contentcontainer_default_permission (permission_id, contentcontainer_class, group_id, module_id, class, state) VALUES ('humhub\\\\modules\\\\content\\\\permissions\\\\CreatePublicContent', 'humhub\\\\modules\\\\space\\\\models\\\\Space', 'member', 'content', 'humhub\\\\modules\\\\content\\\\permissions\\\\CreatePublicContent', 0)"
+# HumHub caches the defaults for every space (ContentContainerPermissionManager).
+yii cache/flush-all > /dev/null
+
 # What must stay out. Everything that names the member or is prose, a key or
 # an id is given a mark: the member's username, address and names, the
 # membership's message, the prose of the space and the group, settings of the
@@ -220,10 +229,15 @@ has '"name":"Trop","visibility":{"shown_as":"[^"]*","means":"registered users' '
 has '"id":"calendar","version":"[0-9.]*","name":"[^"]*","description":"[^"]*","enabled":true' 'list the calendar module'
 has '"users_by_status":{"enabled":"under 5"' 'count the members without counting them out'
 has '"settings":{"base":{"name":' 'answer the settings that decide access'
+has '"for_the_assistant":{"what_this_is":"[^"]*","addresses":{"[^"]*/api/v1/site-setup":' 'tell the assistant how to use it'
+has '"start_at":"[^"]*/api/v1/site-setup"' 'point from a space to where the assistant starts'
 # The questions the answers are for: may a role do a thing in a space, and
 # why; does a module run there, and why.
 has '"roles":{"owner":{"state":"\(allow\|deny\)","because":"[^"]*","can_be_changed":\(true\|false\)}' 'say what a role may do in a space and why'
 has '"calendar":{"name":"[^"]*","state":"\(on\|off\)","because":"[^"]*","can_be_changed_in_this_space":' 'say whether a module runs in a space and why'
+has '"moderator":{"state":"deny","because":"set in this space"' 'trace a denied permission to the space that set it'
+has '"member":{"state":"deny","because":"the default for every space' 'trace a denied permission to the default for every space'
+has '"calendar":{"name":"[^"]*","state":"off","because":"the site.s default for spaces","can_be_changed_in_this_space":true' 'say that a module is off in the space and can be turned on there'
 echo "  200 /api/v1/site-setup, a space and the groups: $(wc -c < "$BODY.all" | tr -d ' ') bytes, nothing in them that must stay out"
 
 # The token is changed and withdrawn: the earlier one must stop at once.

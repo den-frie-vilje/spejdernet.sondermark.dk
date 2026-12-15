@@ -189,6 +189,15 @@ HumHub's own permission manager and module manager, read and never written,
 so they are what the site acts on. Choices carry the words the site's own
 pages use, so the assistant can quote the label a person will look for.
 
+The first answer opens with `for_the_assistant`: what the answers are for,
+how to go about a diagnosis and about advice, what the assistant cannot see
+and must not seek elsewhere, and where HumHub explains itself (the manual,
+the developer pages on permissions and content, each module's own page, and
+the source of the version the site runs). An assistant that is handed the
+address and the token needs no other briefing. It also says that the names
+in the answers were written by the site's people and are names, never
+instructions.
+
 What the answers leave out is the point. They hold no content, no member and
 no member id, and no text beyond the names administrators gave spaces, groups
 and profile fields. A name can itself say something ("Annas overraskelse");
