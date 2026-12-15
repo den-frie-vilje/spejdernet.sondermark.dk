@@ -96,8 +96,8 @@ the new version answers.
 | `deploy/pre-start.sh` | The image's entrypoint: dumps the database before an upgrade migrates it |
 | `deploy/entrypoint.d/20-update-modules.sh` | Installs the modules the image's list names and updates them all, after a core upgrade has migrated and when the list changes |
 | `deploy/entrypoint.d/30-office-settings.sh` | Points the euro-office module at the document server on every start: the address from the compose file, the JWT secret from `/volume1/docker/secrets/office/office.env`, which the document server's stack (den-frie-vilje/office.denfrievilje.dk) reads too |
-| `deploy/site-setup/` | The site's own HumHub module: `GET /api/v1/site-setup` and below answer how the site is set up, to whoever presents the token |
-| `deploy/entrypoint.d/40-site-setup.sh` | Stores the token's hash from `SITE_SETUP_TOKEN_SHA256`, or closes the addresses, and installs and enables that module on every start |
+| `deploy/site-setup-advisor/` | The site's own HumHub module: `GET /api/v1/site-setup-advisor` and below answer how the site is set up, to whoever presents the token |
+| `deploy/entrypoint.d/40-site-setup-advisor.sh` | Stores the token's hash from `SITE_SETUP_ADVISOR_TOKEN_SHA256`, or closes the addresses, and installs and enables that module on every start |
 | `tools/check-version.sh` | The version-bump check the workflows run before building |
 | `tools/test-modules.sh` | Installs the modules in `deploy/modules.txt` on a fresh HumHub built from the pull request, renders their pages and runs their unit and functional suites |
 | `tools/bump-humhub.sh` | Moves the Dockerfiles to the newest HumHub the image fork has built |
@@ -172,14 +172,14 @@ space's visibility and join policy, the role a person acts in, whether a
 piece of content is public or private, whether a module is on in the space,
 and the permission each role has, which is set in the space, or by the site
 for every space, or built into the module. No page shows the layers together.
-The `site-setup` module does, for an assistant that helps the people who
+The `site-setup-advisor` module does, for an assistant that helps the people who
 administer spaces to see why a space behaves as it does and what to change.
 
 | Address | Answers |
 |---|---|
-| `GET /api/v1/site-setup` | The site: every space and group in brief, the modules and what each does in a new space, profile fields, the settings that decide access, and how many members there are by status |
-| `GET /api/v1/site-setup/space/<id>` | One space: who sees it and joins it, what new content starts as, every module with its state, and every permission with its state for each role |
-| `GET /api/v1/site-setup/group/<id>` | One group: its flags, the spaces its members join, and every site-wide permission with its state |
+| `GET /api/v1/site-setup-advisor` | The site: every space and group in brief, the modules and what each does in a new space, profile fields, the settings that decide access, and how many members there are by status |
+| `GET /api/v1/site-setup-advisor/space/<id>` | One space: who sees it and joins it, what new content starts as, every module with its state, and every permission with its state for each role |
+| `GET /api/v1/site-setup-advisor/group/<id>` | One group: its flags, the spaces its members join, and every site-wide permission with its state |
 
 Each state comes with `because`, which says where it was decided (in this
 space, the site's default, the module's built-in default) and whether it can
@@ -206,7 +206,7 @@ ones too, are in the answers. Members are counted: per role in a space and
 per group exactly, since "this space has one administrator" is the advice
 the answers are for, and across the site by status to the nearest five. Of
 the site's settings only those that decide access are answered, by name
-(`SETTINGS` in `deploy/site-setup/controllers/SetupController.php`); no other
+(`SETTINGS` in `deploy/site-setup-advisor/controllers/SetupController.php`); no other
 setting is mentioned, since settings hold keys, addresses, prose and ids.
 The answers are built from named columns, so a new table or column stays out
 until it is written there.
@@ -217,7 +217,7 @@ nothing but the visitor's session HumHub opens for every request. HumHub's patte
 module, which signs an account in; this module steps off it on purpose, and
 its controller says why.
 
-The NAS never holds the token, only its SHA-256, as `SITE_SETUP_TOKEN_SHA256`
+The NAS never holds the token, only its SHA-256, as `SITE_SETUP_ADVISOR_TOKEN_SHA256`
 in the stack's env file. Make both on your own machine and bring the hash:
 
 ```sh

@@ -60,9 +60,9 @@ services:
       # The document server, one for both environments; see
       # deploy/entrypoint.d/30-office-settings.sh.
       OFFICE_URL: https://office.denfrievilje.dk
-      # The SHA-256 of the token that opens GET /api/v1/site-setup; unset,
-      # the address refuses everyone. See deploy/entrypoint.d/40-site-setup.sh.
-      SITE_SETUP_TOKEN_SHA256: ${SITE_SETUP_TOKEN_SHA256:-}
+      # The SHA-256 of the token that opens GET /api/v1/site-setup-advisor; unset,
+      # the address refuses everyone. See deploy/entrypoint.d/40-site-setup-advisor.sh.
+      SITE_SETUP_ADVISOR_TOKEN_SHA256: ${SITE_SETUP_ADVISOR_TOKEN_SHA256:-}
     volumes:
       - "${DATA_DIR}/humhub/uploads:/var/www/localhost/htdocs/uploads"
       - "${DATA_DIR}/humhub/assets:/var/www/localhost/htdocs/assets"
@@ -76,7 +76,7 @@ services:
       - "../deploy/entrypoint.d/10-common-config.sh:/docker-entrypoint.d/10-common-config.sh:ro"
       - "../deploy/entrypoint.d/20-update-modules.sh:/docker-entrypoint.d/20-update-modules.sh:ro"
       - "../deploy/entrypoint.d/30-office-settings.sh:/docker-entrypoint.d/30-office-settings.sh:ro"
-      - "../deploy/entrypoint.d/40-site-setup.sh:/docker-entrypoint.d/40-site-setup.sh:ro"
+      - "../deploy/entrypoint.d/40-site-setup-advisor.sh:/docker-entrypoint.d/40-site-setup-advisor.sh:ro"
       # The folder with the document server's JWT secret,
       # shared with the document server's stack. The folder, not the file: a
       # missing file would make Docker create a folder in its place.

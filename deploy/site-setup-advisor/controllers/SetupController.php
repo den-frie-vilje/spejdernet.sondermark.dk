@@ -1,6 +1,6 @@
 <?php
 
-namespace denfrievilje\modules\sitesetup\controllers;
+namespace denfrievilje\modules\sitesetupadvisor\controllers;
 
 use humhub\libs\BasePermission;
 use humhub\modules\content\components\ContentContainerModule;
@@ -21,9 +21,9 @@ use yii\web\Response;
  * change: who sees it, what each role may do there and why, which modules
  * run there and why, and the page on which each thing is changed.
  *
- *   GET /api/v1/site-setup              the site, and every space and group in brief
- *   GET /api/v1/site-setup/space/<id>   one space in full
- *   GET /api/v1/site-setup/group/<id>   one group in full
+ *   GET /api/v1/site-setup-advisor              the site, and every space and group in brief
+ *   GET /api/v1/site-setup-advisor/space/<id>   one space in full
+ *   GET /api/v1/site-setup-advisor/group/<id>   one group in full
  *
  * Every state is the answer of HumHub's own code (the permission manager,
  * the space's module manager, the space's advanced settings), read and never
@@ -35,8 +35,8 @@ use yii\web\Response;
  * groups and profile fields; members are counted.
  *
  * The caller is not a HumHub user. It presents the token whose SHA-256 the
- * module's tokenHash setting holds (deploy/entrypoint.d/40-site-setup.sh
- * stores it from SITE_SETUP_TOKEN_SHA256), so the token opens these
+ * module's tokenHash setting holds (deploy/entrypoint.d/40-site-setup-advisor.sh
+ * stores it from SITE_SETUP_ADVISOR_TOKEN_SHA256), so the token opens these
  * addresses and nothing else on the site. Without a stored hash every
  * request is refused.
  *
@@ -146,7 +146,7 @@ class SetupController extends Controller
                 'join_policy' => self::choice(Space::joinPolicyOptions(), self::JOIN_POLICY, $row['join_policy']),
                 'status' => self::label(self::SPACE_STATUS, $row['status']),
                 'members' => (int) ($memberCounts[$row['id']] ?? 0),
-                'in_full' => Url::to(['/site-setup/setup/space', 'id' => $row['id']], true),
+                'in_full' => Url::to(['/site-setup-advisor/setup/space', 'id' => $row['id']], true),
             ];
         }
 
@@ -164,7 +164,7 @@ class SetupController extends Controller
                 'is_admin_group' => (bool) $row['is_admin_group'],
                 'is_default_group' => (bool) $row['is_default_group'],
                 'members' => (int) ($groupCounts[$row['id']] ?? 0),
-                'in_full' => Url::to(['/site-setup/setup/group', 'id' => $row['id']], true),
+                'in_full' => Url::to(['/site-setup-advisor/setup/group', 'id' => $row['id']], true),
             ];
         }
 
@@ -333,7 +333,7 @@ class SetupController extends Controller
         $advanced = $space->getAdvancedSettings();
 
         return [
-            'start_at' => Url::to(['/site-setup/setup/index'], true),
+            'start_at' => Url::to(['/site-setup-advisor/setup/index'], true),
             'how_to_read' => self::HOW_TO_READ,
             'id' => (int) $space->id,
             'name' => $space->name,
@@ -407,7 +407,7 @@ class SetupController extends Controller
         }
 
         return [
-            'start_at' => Url::to(['/site-setup/setup/index'], true),
+            'start_at' => Url::to(['/site-setup-advisor/setup/index'], true),
             'how_to_read' => self::HOW_TO_READ,
             'id' => (int) $group->id,
             'name' => $group->name,
@@ -449,11 +449,11 @@ class SetupController extends Controller
                 . 'spaces: to see why a space behaves as it does, to find what to change when it does not behave '
                 . 'as they expect, and to set a new space up well. You read; you cannot change anything here.',
             'addresses' => [
-                Url::to(['/site-setup/setup/index'], true) => 'This answer: the site, every space and group in '
+                Url::to(['/site-setup-advisor/setup/index'], true) => 'This answer: the site, every space and group in '
                     . 'brief with the address of each in full, the modules, and the settings that decide access.',
-                Url::to(['/site-setup/setup/index'], true) . '/space/<id>' => 'One space: access, content '
+                Url::to(['/site-setup-advisor/setup/index'], true) . '/space/<id>' => 'One space: access, content '
                     . 'visibility, every module with its state, and every permission with its state for each role.',
-                Url::to(['/site-setup/setup/index'], true) . '/group/<id>' => 'One group: what membership of it '
+                Url::to(['/site-setup-advisor/setup/index'], true) . '/group/<id>' => 'One group: what membership of it '
                     . 'allows across the site, and the spaces its members join.',
             ],
             'to_diagnose' => [
@@ -494,7 +494,7 @@ class SetupController extends Controller
                 'How a space decides visibility, roles and membership' => $source . '/space/models/Space.php',
                 'How a permission\'s state is decided' => $source . '/user/components/PermissionManager.php',
                 'The source and description of these answers'
-                    => 'https://github.com/den-frie-vilje/spejdernet.sondermark.dk/tree/main/deploy/site-setup',
+                    => 'https://github.com/den-frie-vilje/spejdernet.sondermark.dk/tree/main/deploy/site-setup-advisor',
             ],
         ];
     }

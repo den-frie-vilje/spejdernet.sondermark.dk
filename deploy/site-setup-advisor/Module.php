@@ -1,6 +1,6 @@
 <?php
 
-namespace denfrievilje\modules\sitesetup;
+namespace denfrievilje\modules\sitesetupadvisor;
 
 /**
  * How the site is set up, for an assistant that advises the people who

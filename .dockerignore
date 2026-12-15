@@ -1,4 +1,4 @@
 # Kept out of the build context: sources fetched for reading and the
 # module's development tools.
 .cache
-deploy/site-setup/vendor
+deploy/site-setup-advisor/vendor
