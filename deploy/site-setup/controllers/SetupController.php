@@ -119,9 +119,12 @@ class SetupController extends Controller
         }
 
         // Not parent::beforeAction(): its event makes HumHub's web module add
-        // the page security headers, which opens a session, and a session is
-        // a row written and a cookie sent (web/Events.php, user/components/Session.php).
-        // The event has nothing else to do here, and nothing is posted.
+        // a page's security headers and their nonce (web/Events.php), and it
+        // checks the CSRF token of a posted form. Neither concerns a JSON
+        // answer to a GET. HumHub has by then opened a visitor's session, as
+        // it does for every request while it loads the theme
+        // (components/bootstrap/ThemeLoader.php); that is the one thing a
+        // request here leaves behind, and it names nobody.
         return true;
     }
 

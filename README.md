@@ -203,8 +203,8 @@ The answers are built from named columns, so a new table or column stays out
 until it is written there.
 
 Send the token as `Authorization: Bearer <token>`. It is not a HumHub
-account: it opens these addresses and nothing else, and a request opens no
-session and writes nothing. HumHub's pattern for a module's API is the REST
+account: it opens these addresses and nothing else, and a request writes
+nothing but the visitor's session HumHub opens for every request. HumHub's pattern for a module's API is the REST
 module, which signs an account in; this module steps off it on purpose, and
 its controller says why.
 
