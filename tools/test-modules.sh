@@ -137,14 +137,14 @@ echo "5/6 asking the site-setup-advisor module how the site is set up"
 # cannot write. The caller is the assistant: it has the token and no cookie,
 # so these requests use no cookie jar.
 sha() { printf %s "$1" | compose exec -T humhub sha256sum | cut -d' ' -f1; }
-setup() { compose exec -T -u nginx -e "SITE_SETUP_ADVISOR_TOKEN_SHA256=$1" humhub sh < deploy/entrypoint.d/40-site-setup-advisor.sh; }
+setup() { compose exec -T -u nginx -e "SITE_SETUP_ADVISOR_TOKENS=$1" humhub sh < deploy/entrypoint.d/40-site-setup-advisor.sh; }
 db() { compose exec -T db mariadb -uroot -proot -N -B humhub -e "$1"; }
 # Prints the status code; the body lands in $BODY, the headers in $BODY.head.
 api() { curl -sS -o "$BODY" -D "$BODY.head" --max-time 120 -w '%{http_code}' "$@"; }
 ask() { path=$1; shift; api "$URL/api/v1/site-setup-advisor$path" -H "Authorization: Bearer $TOKEN" "$@"; }
 refused() { [ "$1" = 403 ] || fail "site-setup-advisor answered $1 $2"; }
 TOKEN=test-site-setup-advisor-first
-setup "$(sha "$TOKEN")"
+setup "leader:$(sha "$TOKEN")"
 
 # The empty database holds no space; one is created as an administrator
 # creates it (space/controllers/CreateController.php, actionCreate), with a
@@ -240,18 +240,24 @@ has '"member":{"state":"deny","because":"the default for every space' 'trace a d
 has '"calendar":{"name":"[^"]*","state":"off","because":"the site.s default for spaces","can_be_changed_in_this_space":true' 'say that a module is off in the space and can be turned on there'
 echo "  200 /api/v1/site-setup-advisor, a space and the groups: $(wc -c < "$BODY.all" | tr -d ' ') bytes, nothing in them that must stay out"
 
-# The token is changed and withdrawn: the earlier one must stop at once.
+# Two people hold a token each. One is withdrawn and must stop at once
+# while the other goes on; a list with one entry that is no hash closes the
+# addresses for everyone; an empty list closes them too.
 FIRST=$TOKEN
-TOKEN=test-site-setup-advisor-second
-setup "$(sha "$TOKEN")"
-refused "$(api "$URL/api/v1/site-setup-advisor" -H "Authorization: Bearer $FIRST")" "to the token that was replaced"
-[ "$(ask "")" = 200 ] || fail "site-setup-advisor refused the new token"
-setup not-a-hash
-refused "$(ask "")" "although its hash was no hash"
-setup "$(sha "$TOKEN")"
+SECOND=test-site-setup-advisor-second
+setup "leader:$(sha "$FIRST"),helper:$(sha "$SECOND")"
+[ "$(ask "")" = 200 ] || fail "site-setup-advisor refused the first of two tokens"
+TOKEN=$SECOND
+[ "$(ask "")" = 200 ] || fail "site-setup-advisor refused the second of two tokens"
+setup "helper:$(sha "$SECOND")"
+refused "$(api "$URL/api/v1/site-setup-advisor" -H "Authorization: Bearer $FIRST")" "to the token that was withdrawn"
+[ "$(ask "")" = 200 ] || fail "site-setup-advisor refused the token that was kept"
+setup "helper:$(sha "$SECOND"),broken:not-a-hash"
+refused "$(ask "")" "although an entry in its list was no hash"
+setup "helper:$(sha "$SECOND")"
 [ "$(ask "")" = 200 ] || fail "site-setup-advisor refused the token that was set again"
 setup ""
-refused "$(ask "")" "after its token was withdrawn"
+refused "$(ask "")" "after its tokens were withdrawn"
 
 echo "6/6 running the unit and functional tests the modules ship"
 # Most marketplace modules ship Codeception suites, and the image carries

@@ -97,7 +97,7 @@ the new version answers.
 | `deploy/entrypoint.d/20-update-modules.sh` | Installs the modules the image's list names and updates them all, after a core upgrade has migrated and when the list changes |
 | `deploy/entrypoint.d/30-office-settings.sh` | Points the euro-office module at the document server on every start: the address from the compose file, the JWT secret from `/volume1/docker/secrets/office/office.env`, which the document server's stack (den-frie-vilje/office.denfrievilje.dk) reads too |
 | `deploy/site-setup-advisor/` | The site's own HumHub module: `GET /api/v1/site-setup-advisor` and below answer how the site is set up, to whoever presents the token |
-| `deploy/entrypoint.d/40-site-setup-advisor.sh` | Stores the token's hash from `SITE_SETUP_ADVISOR_TOKEN_SHA256`, or closes the addresses, and installs and enables that module on every start |
+| `deploy/entrypoint.d/40-site-setup-advisor.sh` | Stores the tokens' names and hashes from `SITE_SETUP_ADVISOR_TOKENS`, or closes the addresses, and installs and enables that module on every start |
 | `tools/check-version.sh` | The version-bump check the workflows run before building |
 | `tools/test-modules.sh` | Installs the modules in `deploy/modules.txt` on a fresh HumHub built from the pull request, renders their pages and runs their unit and functional suites |
 | `tools/bump-humhub.sh` | Moves the Dockerfiles to the newest HumHub the image fork has built |
@@ -217,19 +217,37 @@ nothing but the visitor's session HumHub opens for every request. HumHub's patte
 module, which signs an account in; this module steps off it on purpose, and
 its controller says why.
 
-The NAS never holds the token, only its SHA-256, as `SITE_SETUP_ADVISOR_TOKEN_SHA256`
-in the stack's env file. Make both on your own machine and bring the hash:
+The NAS never holds a token, only its SHA-256 beside the name of whoever
+the token was given to: `SITE_SETUP_ADVISOR_TOKENS` in the stack's env file
+is a list of `name:hash` entries, comma-separated. The lines below run on
+your own machine; set `E` to `staging` or `production` and `N` to the name
+(letters, digits, `.`, `_`, `-`). The agent restarts the stack within a few
+minutes of a change.
+
+Give someone a token. It is shown once, here, and stored nowhere:
 
 ```sh
-T=$(openssl rand -hex 32); echo "token: $T"; printf %s "$T" | shasum -a 256
+N=name; E=production; T=$(openssl rand -hex 32); H=$(printf %s "$T" | shasum -a 256 | cut -d' ' -f1); echo "token for $N: $T"; ssh -t nas "sudo sh -c 'F=/volume1/docker/spejdernet.sondermark.dk/$E/$E.env; grep -q ^SITE_SETUP_ADVISOR_TOKENS= \$F || echo SITE_SETUP_ADVISOR_TOKENS= >> \$F; sed -i -e \"s/^SITE_SETUP_ADVISOR_TOKENS=\\(..*\\)\$/SITE_SETUP_ADVISOR_TOKENS=\\1,$N:$H/\" -e \"s/^SITE_SETUP_ADVISOR_TOKENS=\$/SITE_SETUP_ADVISOR_TOKENS=$N:$H/\" \$F; grep ^SITE_SETUP_ADVISOR_TOKENS= \$F | cut -d= -f2 | tr , \"\\n\" | cut -d: -f1'"
 ```
 
-The entrypoint stores the hash on every start. With no hash, or one that is
-not 64 hex digits, the addresses refuse everyone, and a start that cannot
-settle the hash removes the module, so an earlier token never outlives a
-failed start. To withdraw a token, empty the line or change the hash and
-restart the stack. The marketplace is told never to install or update a
-module of this id (`deploy/common.site.php`).
+See who holds one:
+
+```sh
+E=production; ssh -t nas "sudo sh -c 'grep ^SITE_SETUP_ADVISOR_TOKENS= /volume1/docker/spejdernet.sondermark.dk/$E/$E.env | cut -d= -f2 | tr , \"\\n\" | cut -d: -f1'"
+```
+
+Withdraw one:
+
+```sh
+N=name; E=production; ssh -t nas "sudo sh -c 'F=/volume1/docker/spejdernet.sondermark.dk/$E/$E.env; sed -i -E -e \"s/(=|,)$N:[0-9a-f]{64}/\\1/\" -e \"s/^(SITE_SETUP_ADVISOR_TOKENS=),/\\1/\" -e \"s/,,/,/\" -e \"s/,\$//\" \$F; grep ^SITE_SETUP_ADVISOR_TOKENS= \$F | cut -d= -f2 | tr , \"\\n\" | cut -d: -f1'"
+```
+
+Each line ends by listing the names that hold a token. The entrypoint stores
+the list on every start. With no list, or one with an entry that is not a
+name and 64 hex digits, the addresses refuse everyone, and a start that
+cannot settle the list removes the module, so a withdrawn token never
+outlives a failed start. The marketplace is told never to install or update
+a module of this id (`deploy/common.site.php`).
 
 ## Refreshing staging
 

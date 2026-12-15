@@ -34,11 +34,11 @@ use yii\web\Response;
  * member id, and no free text beyond the names administrators gave spaces,
  * groups and profile fields; members are counted.
  *
- * The caller is not a HumHub user. It presents the token whose SHA-256 the
- * module's tokenHash setting holds (deploy/entrypoint.d/40-site-setup-advisor.sh
- * stores it from SITE_SETUP_ADVISOR_TOKEN_SHA256), so the token opens these
- * addresses and nothing else on the site. Without a stored hash every
- * request is refused.
+ * The caller is not a HumHub user. It presents a token whose SHA-256 is in
+ * the module's tokens setting, a list of name:hash entries
+ * (deploy/entrypoint.d/40-site-setup-advisor.sh stores it from
+ * SITE_SETUP_ADVISOR_TOKENS), so a token opens these addresses and nothing
+ * else on the site. Without a stored list every request is refused.
  *
  * This is a deliberate step off HumHub's pattern for a module's API, which
  * is the restApiAddRules event and a controller extending the REST module's
@@ -107,10 +107,14 @@ class SetupController extends Controller
         Yii::$app->response->format = Response::FORMAT_JSON;
         // No cache between the site and the caller may keep an answer.
         Yii::$app->response->headers->set('Cache-Control', 'no-store');
-        $hash = (string) $this->module->settings->get('tokenHash');
         $header = (string) Yii::$app->request->headers->get('Authorization');
-        if ($hash === '' || !preg_match('/^Bearer\s+(\S+)\z/', $header, $match)
-            || !hash_equals($hash, hash('sha256', $match[1]))) {
+        $presented = preg_match('/^Bearer\s+(\S+)\z/', $header, $match) ? hash('sha256', $match[1]) : '';
+        $known = false;
+        foreach (explode(',', (string) $this->module->settings->get('tokens')) as $entry) {
+            // Every entry is compared, so the time taken does not say which one matched.
+            $known = hash_equals(substr((string) strrchr(':' . $entry, ':'), 1), $presented) || $known;
+        }
+        if ($presented === '' || !$known) {
             // Answered here, not thrown: HumHub's error page sends a guest
             // who is refused to the sign-in form (controllers/ErrorController.php).
             $this->refuse(403, 'The site setup needs its token.');

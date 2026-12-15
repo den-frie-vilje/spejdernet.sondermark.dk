@@ -59,9 +59,9 @@ services:
       # The document server, one for both environments; see
       # deploy/entrypoint.d/30-office-settings.sh.
       OFFICE_URL: https://office.denfrievilje.dk
-      # The SHA-256 of the token that opens GET /api/v1/site-setup-advisor; unset,
+      # Who may ask GET /api/v1/site-setup-advisor, as name:hash entries; unset,
       # the address refuses everyone. See deploy/entrypoint.d/40-site-setup-advisor.sh.
-      SITE_SETUP_ADVISOR_TOKEN_SHA256: ${SITE_SETUP_ADVISOR_TOKEN_SHA256:-}
+      SITE_SETUP_ADVISOR_TOKENS: ${SITE_SETUP_ADVISOR_TOKENS:-}
     volumes:
       - "${DATA_DIR}/humhub/uploads:/var/www/localhost/htdocs/uploads"
       - "${DATA_DIR}/humhub/assets:/var/www/localhost/htdocs/assets"
