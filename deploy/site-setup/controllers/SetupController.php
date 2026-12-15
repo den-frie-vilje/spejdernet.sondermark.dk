@@ -32,12 +32,13 @@ use yii\web\Response;
  *
  * The answers hold configuration. They hold no content, no member and no
  * member id, and no free text beyond the names administrators gave spaces,
- * groups, pages and profile fields; members are counted.
+ * groups and profile fields; members are counted.
  *
  * The caller is not a HumHub user. It presents the token whose SHA-256 the
  * module's tokenHash setting holds (deploy/entrypoint.d/40-site-setup.sh
- * writes it from SITE_SETUP_TOKEN), so the token opens these addresses and
- * nothing else on the site. Without a stored hash every request is refused.
+ * stores it from SITE_SETUP_TOKEN_SHA256), so the token opens these
+ * addresses and nothing else on the site. Without a stored hash every
+ * request is refused.
  *
  * This is a deliberate step off HumHub's pattern for a module's API, which
  * is the restApiAddRules event and a controller extending the REST module's
@@ -49,8 +50,6 @@ use yii\web\Response;
  */
 class SetupController extends Controller
 {
-    public $enableCsrfValidation = false;
-
     private const VISIBILITY = [
         0 => 'private: only members see the space',
         1 => 'registered users: every signed-in person sees the space',
@@ -71,13 +70,21 @@ class SetupController extends Controller
         3 => 'not offered to spaces',
     ];
 
-    // A setting's value is answered when it is a whole number of at most six
-    // digits, a boolean or empty, which covers switches, limits and ids. A
-    // text value is answered only for the names listed here; every other
-    // setting is named with whether it is set, since a text value can be a
-    // key, an address or prose.
-    private const TEXT_SETTINGS = ['base' => ['name', 'baseUrl', 'defaultLanguage', 'defaultTimeZone']];
-    private const NEVER_A_VALUE = '/secret|passw|key|token|salt|hash|dsn|licen[cs]e|credential/i';
+    // The site's settings that decide access, by module and name. Only these
+    // are answered, as HumHub's settings manager reads them, so a value the
+    // site pins wins as it does on the site. A setting not named here is not
+    // mentioned at all: other settings hold keys, addresses, prose and ids.
+    private const SETTINGS = [
+        'base' => ['name', 'defaultLanguage', 'defaultTimeZone'],
+        // admin/models/forms/AuthenticationSettingsForm.php
+        'user' => ['auth.allowGuestAccess', 'auth.anonymousRegistration', 'auth.needApproval',
+            'auth.internalUsersCanInviteByEmail', 'auth.internalUsersCanInviteByLink',
+            'auth.showRegistrationUserGroup', 'auth.blockUsers', 'auth.hideOnlineStatus',
+            'auth.allowUserTopics', 'auth.defaultUserProfileVisibility'],
+        // admin/models/forms/SpaceSettingsForm.php
+        'space' => ['defaultVisibility', 'defaultJoinPolicy', 'defaultContentVisibility', 'defaultHideMembers',
+            'defaultHideAbout', 'defaultHideActivities', 'defaultHideFollowers', 'allowSpaceTopics'],
+    ];
 
     private const HOW_TO_READ = 'Whether a person can see or do a thing in a space is decided in this order. '
         . '1. access: the visibility of the space decides who sees it at all, the join policy who becomes a member. '
@@ -98,16 +105,24 @@ class SetupController extends Controller
     public function beforeAction($action)
     {
         Yii::$app->response->format = Response::FORMAT_JSON;
+        // No cache between the site and the caller may keep an answer.
+        Yii::$app->response->headers->set('Cache-Control', 'no-store');
         $hash = (string) $this->module->settings->get('tokenHash');
         $header = (string) Yii::$app->request->headers->get('Authorization');
-        if ($hash === '' || !preg_match('/^Bearer\s+(\S+)$/', $header, $match)
+        if ($hash === '' || !preg_match('/^Bearer\s+(\S+)\z/', $header, $match)
             || !hash_equals($hash, hash('sha256', $match[1]))) {
             // Answered here, not thrown: HumHub's error page sends a guest
             // who is refused to the sign-in form (controllers/ErrorController.php).
-            return $this->refuse(403, 'The site setup needs its token.');
+            $this->refuse(403, 'The site setup needs its token.');
+
+            return false;
         }
 
-        return parent::beforeAction($action);
+        // Not parent::beforeAction(): its event makes HumHub's web module add
+        // the page security headers, which opens a session, and a session is
+        // a row written and a cookie sent (web/Events.php, user/components/Session.php).
+        // The event has nothing else to do here, and nothing is posted.
+        return true;
     }
 
     public function actionIndex()
@@ -150,27 +165,12 @@ class SetupController extends Controller
             ];
         }
 
-        // Members in summary: counts only, and a group of fewer than five in a
-        // breakdown is answered as "under 5" so it points at nobody.
-        $users = ['by_status' => [], 'languages' => [], 'registered_per_year' => []];
+        // Members in summary: how many by status, to the nearest five and
+        // "under 5" below that, so no figure follows one person.
+        $users = [];
         foreach ((new Query())->select(['status', 'n' => 'COUNT(*)'])->from('user')->groupBy('status')->all() as $row) {
-            $users['by_status'][self::label(self::USER_STATUS, $row['status'])] = (int) $row['n'];
+            $users[self::label(self::USER_STATUS, $row['status'])] = self::summary($row['n']);
         }
-        $enabled = (new Query())->from('user')->where(['status' => 1]);
-        foreach ((clone $enabled)->select(['language', 'n' => 'COUNT(*)'])->groupBy('language')->all() as $row) {
-            $users['languages'][$row['language'] ?: 'site default'] = self::summary($row['n']);
-        }
-        foreach ((clone $enabled)->select(['y' => 'YEAR(created_at)', 'n' => 'COUNT(*)'])->groupBy('y')
-            ->orderBy('y')->all() as $row) {
-            $users['registered_per_year'][$row['y'] ?: 'unknown'] = self::summary($row['n']);
-        }
-        $users['enabled_users_signed_in'] = array_map(self::summary(...), (clone $enabled)->select([
-            'last_7_days' => 'COALESCE(SUM(last_login >= NOW() - INTERVAL 7 DAY), 0)',
-            'last_30_days' => 'COALESCE(SUM(last_login >= NOW() - INTERVAL 30 DAY), 0)',
-            'last_90_days' => 'COALESCE(SUM(last_login >= NOW() - INTERVAL 90 DAY), 0)',
-            'last_365_days' => 'COALESCE(SUM(last_login >= NOW() - INTERVAL 365 DAY), 0)',
-            'never' => 'COALESCE(SUM(last_login IS NULL), 0)',
-        ])->one());
 
         // Every installed module in its own words (module.json), and what it
         // does in a space nobody has touched.
@@ -192,7 +192,7 @@ class SetupController extends Controller
                 'enabled' => isset($enabledModules[$id]),
             ] + ($inSpaces ? ['in_spaces' => self::label(
                 self::MODULE_DEFAULT,
-                ContentContainerModuleManager::getDefaultState(Space::class, $id),
+                ContentContainerModuleManager::getDefaultState(Space::class, $id) ?? 0,
             )] : []) + ($configure ? ['where_to_change' => Url::to($configure, true)] : []);
         }
 
@@ -220,20 +220,11 @@ class SetupController extends Controller
             ];
         }
 
-        $customPages = [];
-        if (Yii::$app->db->schema->getTableSchema('custom_pages_page') !== null) {
-            foreach ((new Query())
-                ->select(['id', 'title', 'type', 'target', 'sort_order', 'visibility', 'in_new_window'])
-                ->from('custom_pages_page')->orderBy('id')->all() as $row) {
-                $customPages[] = [
-                    'id' => (int) $row['id'],
-                    'title' => $row['title'],
-                    'type' => $row['type'],
-                    'target' => $row['target'],
-                    'sort_order' => self::number($row['sort_order']),
-                    'visibility' => $row['visibility'],
-                    'in_new_window' => (bool) $row['in_new_window'],
-                ];
+        $settings = [];
+        foreach (self::SETTINGS as $moduleId => $names) {
+            $manager = $moduleId === 'base' ? Yii::$app->settings : Yii::$app->getModule($moduleId)->settings;
+            foreach ($names as $name) {
+                $settings[$moduleId][$name] = $manager->get($name);
             }
         }
 
@@ -259,18 +250,13 @@ class SetupController extends Controller
             'spaces' => $spaces,
             'groups' => $groups,
             'modules' => $modules,
-            'users' => $users,
+            'users_by_status' => $users,
             'profile_fields' => $profileFields,
-            'custom_pages' => $customPages,
-            'settings' => array_map(
-                self::setting(...),
-                (new Query())->select(['module_id', 'name', 'value'])->from('setting')
-                    ->orderBy(['module_id' => SORT_ASC, 'name' => SORT_ASC])->all(),
-            ),
+            'settings' => $settings,
         ];
     }
 
-    public function actionSpace($id)
+    public function actionSpace(int $id)
     {
         $space = Space::findOne(['id' => $id]);
         if ($space === null) {
@@ -300,7 +286,7 @@ class SetupController extends Controller
         $modules = [];
         foreach ($moduleManager->getAvailable() as $moduleId => $module) {
             $on = $moduleManager->isEnabled($moduleId);
-            $default = ContentContainerModuleManager::getDefaultState(Space::class, $moduleId);
+            $default = ContentContainerModuleManager::getDefaultState(Space::class, $moduleId) ?? 0;
             $modules[$moduleId] = [
                 'name' => $module->getName(),
                 'state' => $on ? 'on' : 'off',
@@ -341,9 +327,6 @@ class SetupController extends Controller
         }
 
         $advanced = $space->getAdvancedSettings();
-        $settings = (new Query())->select(['module_id', 'name', 'value'])->from('contentcontainer_setting')
-            ->where(['contentcontainer_id' => $container])->orderBy(['module_id' => SORT_ASC, 'name' => SORT_ASC])
-            ->all();
 
         return [
             'how_to_read' => self::HOW_TO_READ,
@@ -389,11 +372,10 @@ class SetupController extends Controller
             'space_roles' => $roles,
             'modules' => $modules,
             'permissions' => $permissions,
-            'settings' => array_map(self::setting(...), $settings),
         ];
     }
 
-    public function actionGroup($id)
+    public function actionGroup(int $id)
     {
         $group = Group::findOne(['id' => $id]);
         if ($group === null) {
@@ -446,24 +428,12 @@ class SetupController extends Controller
         ];
     }
 
-    /** Ends the request with a status and a message; for beforeAction and the actions alike. */
-    private function refuse(int $status, string $message): bool
+    /** Sets the status and returns the answer that says why; an action returns it. */
+    private function refuse(int $status, string $message): array
     {
         Yii::$app->response->statusCode = $status;
-        Yii::$app->response->data = ['code' => $status, 'message' => $message];
 
-        return false;
-    }
-
-    private static function setting(array $row): array
-    {
-        $value = $row['value'];
-        $answered = !preg_match(self::NEVER_A_VALUE, $row['name'])
-            && (in_array($row['name'], self::TEXT_SETTINGS[$row['module_id']] ?? [], true)
-                || preg_match('/^(-?\d{1,6}|true|false|)$/', (string) $value));
-
-        return ['module' => $row['module_id'], 'name' => $row['name'], 'set' => (string) $value !== '']
-            + ($answered ? ['value' => $value] : []);
+        return Yii::$app->response->data = ['code' => $status, 'message' => $message];
     }
 
     /** A choice as the site's own page words it, in the site's language, and what it means. */
@@ -490,7 +460,7 @@ class SetupController extends Controller
 
     private static function summary($count)
     {
-        return (int) $count > 0 && (int) $count < 5 ? 'under 5' : (int) $count;
+        return (int) $count < 5 ? ((int) $count ? 'under 5' : 0) : 'about ' . (int) (round($count / 5) * 5);
     }
 
     private static function label(array $labels, $value)

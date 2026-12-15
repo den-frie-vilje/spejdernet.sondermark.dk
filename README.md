@@ -96,8 +96,8 @@ the new version answers.
 | `deploy/pre-start.sh` | The image's entrypoint: dumps the database before an upgrade migrates it |
 | `deploy/entrypoint.d/20-update-modules.sh` | Installs the modules the image's list names and updates them all, after a core upgrade has migrated and when the list changes |
 | `deploy/entrypoint.d/30-office-settings.sh` | Points the euro-office module at the document server on every start: the address from the compose file, the JWT secret from `/volume1/docker/secrets/office/office.env`, which the document server's stack (den-frie-vilje/office.denfrievilje.dk) reads too |
-| `deploy/site-setup/` | The site's own HumHub module: `GET /api/v1/site-setup` and below answer how the site is set up, to whoever presents `SITE_SETUP_TOKEN` |
-| `deploy/entrypoint.d/40-site-setup.sh` | Installs and enables that module on every start and stores the token's hash |
+| `deploy/site-setup/` | The site's own HumHub module: `GET /api/v1/site-setup` and below answer how the site is set up, to whoever presents the token |
+| `deploy/entrypoint.d/40-site-setup.sh` | Stores the token's hash from `SITE_SETUP_TOKEN_SHA256`, or closes the addresses, and installs and enables that module on every start |
 | `tools/check-version.sh` | The version-bump check the workflows run before building |
 | `tools/test-modules.sh` | Installs the modules in `deploy/modules.txt` on a fresh HumHub built from the pull request, renders their pages and runs their unit and functional suites |
 | `tools/bump-humhub.sh` | Moves the Dockerfiles to the newest HumHub the image fork has built |
@@ -177,7 +177,7 @@ administer spaces to see why a space behaves as it does and what to change.
 
 | Address | Answers |
 |---|---|
-| `GET /api/v1/site-setup` | The site: every space and group in brief, the modules and what each does in a new space, profile fields, custom pages, settings, and the members in summary |
+| `GET /api/v1/site-setup` | The site: every space and group in brief, the modules and what each does in a new space, profile fields, the settings that decide access, and how many members there are by status |
 | `GET /api/v1/site-setup/space/<id>` | One space: who sees it and joins it, what new content starts as, every module with its state, and every permission with its state for each role |
 | `GET /api/v1/site-setup/group/<id>` | One group: its flags, the spaces its members join, and every site-wide permission with its state |
 
@@ -190,20 +190,37 @@ so they are what the site acts on. Choices carry the words the site's own
 pages use, so the assistant can quote the label a person will look for.
 
 What the answers leave out is the point. They hold no content, no member and
-no member id, and no text beyond the names administrators gave spaces,
-groups, pages and profile fields; members are counted, and a group of fewer
-than five in a breakdown is answered as "under 5". A setting's value is
-answered when it is a number of at most six digits or a switch; a text value
-is answered for the site's name, address, language and time zone only, and
-every other setting is named with whether it is set. The answers are built
-from named columns (`deploy/site-setup/controllers/SetupController.php`), so
-a new table or column stays out until it is written there.
+no member id, and no text beyond the names administrators gave spaces, groups
+and profile fields. A name can itself say something ("Annas overraskelse");
+whoever hands out the token accepts that the names of all spaces, private
+ones too, are in the answers. Members are counted: per role in a space and
+per group exactly, since "this space has one administrator" is the advice
+the answers are for, and across the site by status to the nearest five. Of
+the site's settings only those that decide access are answered, by name
+(`SETTINGS` in `deploy/site-setup/controllers/SetupController.php`); no other
+setting is mentioned, since settings hold keys, addresses, prose and ids.
+The answers are built from named columns, so a new table or column stays out
+until it is written there.
 
 Send the token as `Authorization: Bearer <token>`. It is not a HumHub
-account: it opens these addresses and nothing else. It is `SITE_SETUP_TOKEN`
-in the stack's env file on the NAS, and the entrypoint stores its hash on
-every start; with no token the addresses refuse everyone. To withdraw it,
-remove the line or change the value and restart the stack.
+account: it opens these addresses and nothing else, and a request opens no
+session and writes nothing. HumHub's pattern for a module's API is the REST
+module, which signs an account in; this module steps off it on purpose, and
+its controller says why.
+
+The NAS never holds the token, only its SHA-256, as `SITE_SETUP_TOKEN_SHA256`
+in the stack's env file. Make both on your own machine and bring the hash:
+
+```sh
+T=$(openssl rand -hex 32); echo "token: $T"; printf %s "$T" | shasum -a 256
+```
+
+The entrypoint stores the hash on every start. With no hash, or one that is
+not 64 hex digits, the addresses refuse everyone, and a start that cannot
+settle the hash removes the module, so an earlier token never outlives a
+failed start. To withdraw a token, empty the line or change the hash and
+restart the stack. The marketplace is told never to install or update a
+module of this id (`deploy/common.site.php`).
 
 ## Refreshing staging
 
