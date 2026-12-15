@@ -135,7 +135,13 @@ echo "5/6 asking the site-setup module how the site is set up"
 # from the signed-in administrator, and answer the right one with the setup
 # and nothing that names a member. The same search first finds something
 # known to be in the answer, so a search that matches nothing is no pass.
-compose exec -T -e SITE_SETUP_TOKEN=test-site-setup humhub sh < deploy/entrypoint.d/40-site-setup.sh
+# As the web user, like yii above: this stack caches in files, and a console
+# run as root leaves cache files the web application cannot write.
+compose exec -T -u nginx -e SITE_SETUP_TOKEN=test-site-setup humhub sh < deploy/entrypoint.d/40-site-setup.sh
+# The empty database holds no space; one is created as an administrator
+# creates it (space/controllers/CreateController.php, actionCreate).
+code=$(page "$URL/space/create/create" --data-urlencode "_csrf=$CSRF" --data-urlencode 'Space[name]=Trop' --data-urlencode 'Space[visibility]=1' --data-urlencode 'Space[join_policy]=1')
+[ "$code" = 200 ] || fail "creating a space answered $code"
 db() { compose exec -T db mariadb -uroot -proot -N -B humhub -e "$1"; }
 code=$(page "$URL/api/v1/site-setup")
 [ "$code" = 403 ] || fail "site-setup answered $code without a token"
@@ -143,8 +149,8 @@ code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer wrong')
 [ "$code" = 403 ] || fail "site-setup answered $code to a wrong token"
 code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
 [ "$code" = 200 ] || fail "site-setup answered $code to its token"
-SPACE=$(db 'SELECT name FROM space ORDER BY id LIMIT 1')
-[ -n "$SPACE" ] && grep -qF "\"name\":\"$SPACE\"" "$BODY" || fail "site-setup does not name the space \"$SPACE\""
+[ "$(db 'SELECT COUNT(*) FROM space WHERE name = "Trop"')" = 1 ] || fail "the space was not created"
+grep -q '"name":"Trop","visibility":"registered users","join_policy":"invitation and application"' "$BODY" || fail "site-setup does not describe the space"
 grep -q '"id":"calendar","version":"[0-9.]*"' "$BODY" || fail "site-setup does not list the calendar module"
 grep -q '"by_status":{"enabled":' "$BODY" || fail "site-setup does not count the members"
 # The question the document is for: may a role do a thing in a space.
@@ -170,7 +176,7 @@ db "SELECT email FROM user UNION SELECT username FROM user WHERE username <> 'ad
 LEAKED=$({ grep -oFf "$BODY.known" "$BODY"; grep -oE 'leak-[a-z-]+|481516[0-9]*' "$BODY"; } | sort -u || true)
 [ -z "$LEAKED" ] || fail "site-setup answered with member data or a secret: $(echo $LEAKED)"
 echo "  200 /api/v1/site-setup, $(wc -c < "$BODY" | tr -d ' ') bytes, no member and no secret in it"
-compose exec -T humhub sh < deploy/entrypoint.d/40-site-setup.sh
+compose exec -T -u nginx humhub sh < deploy/entrypoint.d/40-site-setup.sh
 code=$(page "$URL/api/v1/site-setup" -H 'Authorization: Bearer test-site-setup')
 [ "$code" = 403 ] || fail "site-setup answered $code after its token was removed"
 
