@@ -14,7 +14,7 @@ birthday 1.2.1
 breakingnews 1.1.4
 calendar 1.9.9
 cfiles 0.19.4
-custom_pages 1.13.8
+custom_pages 1.13.9
 dark-mode 2.3.0
 external_calendar 1.7.1
 fcm-push 2.3.6
@@ -22,7 +22,7 @@ gallery 1.9.1
 jitsi-meet 1.2.4
 legal 1.8.1
 lets-meet 1.2.2
-mail 3.4.6
+mail 3.4.8
 meeting
 mostactiveusers 0.3.2
 newmembers 1.2.0
@@ -30,10 +30,10 @@ online-users 1.1.2
 # onlyoffice has no release for HumHub 1.19; euro-office replaces it and takes
 # its connection settings over (Ole, 2026-11-21).
 -onlyoffice
-euro-office 1.0.2
+euro-office 1.0.3
 polls 1.5.2
 questions 1.1.6
 rest 0.12.11
 sharebetween 1.2.1
 tasks 1.10.4
-wiki 2.6.5
+wiki 2.6.7
