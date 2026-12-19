@@ -1,5 +1,5 @@
-# HumHub 1.19.5. Bump both Dockerfiles together.
-FROM ghcr.io/den-frie-vilje/humhub-nginx:1.19.5@sha256:d1f6a3fc9a01deee39d0a744285cb9eb6dd936799fb9abd5f8430d1e3bb7ff31
+# HumHub 1.19.6. Bump both Dockerfiles together.
+FROM ghcr.io/den-frie-vilje/humhub-nginx:1.19.6@sha256:e2c3214ff4004dedbf2174efece648a770c6ebf56834a888bb9e11f3674223f5
 # Alpine security updates at build time, so a PHP or nginx fix ships as soon as
 # Alpine has it, without waiting for the upstream image to be rebuilt. Re-run
 # the workflow by hand (workflow_dispatch) to pick up a new fix.
