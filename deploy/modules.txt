@@ -14,7 +14,7 @@ birthday 1.2.1
 breakingnews 1.1.4
 calendar 1.9.10
 cfiles 0.19.6
-custom_pages 1.13.9
+custom_pages 1.13.10
 dark-mode 2.3.0
 external_calendar 1.7.1
 fcm-push 2.3.6
