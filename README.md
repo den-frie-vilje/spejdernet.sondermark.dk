@@ -158,6 +158,10 @@ Three kinds of configuration, three places:
   pins a database setting so that it wins over the setting table and is locked
   in the admin interface. Staging pins its mailer to the catcher and its base
   URL this way.
+  A setting whose name holds a dot, such as `auth.needApproval`, cannot be
+  spelled in the `.env` form and is pinned under `params` in
+  `deploy/common.site.php`, for both environments: a new registration waits for
+  an administrator's approval.
 - **Everything else is data** in the database and the data directory:
   Appearance, module settings, profile fields, `dynamic.php` with the database
   connection, `web.php` and `console.php`.
